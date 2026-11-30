@@ -7,37 +7,7 @@ use std::time::Instant;
 
 use rquickjs::{CatchResultExt, Context, Function, Object, Runtime, Value};
 
-const PRELUDE: &str = r#"
-globalThis.console = {
-  log: (...a) => __log("log", a.map(String).join(" ")),
-  error: (...a) => __log("error", a.map(String).join(" ")),
-  warn: (...a) => __log("warn", a.map(String).join(" ")),
-  info: (...a) => __log("info", a.map(String).join(" ")),
-  debug: () => {},
-};
-globalThis.performance = { now: () => __now() };
-const timers = new Map(); let nextTimer = 1;
-globalThis.setTimeout = (f, ms = 0, ...args) => { const id = nextTimer++; timers.set(id, { at: __now() + Math.max(0, +ms || 0), f, args }); return id; };
-globalThis.clearTimeout = id => { timers.delete(id); };
-globalThis.setInterval = (f, ms = 0) => { const id = nextTimer++; const tick = () => { timers.set(id, { at: __now() + ms, f: () => { tick(); f(); }, args: [] }); }; tick(); return id; };
-globalThis.clearInterval = globalThis.clearTimeout;
-globalThis.__runTimers = now => {
-  for (const [id, t] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
-    if (t.at <= now && timers.get(id) === t) { timers.delete(id); t.f(...t.args); }
-  }
-  let next = -1; for (const t of timers.values()) if (next < 0 || t.at < next) next = t.at; return next;
-};
-// Opaque native nodes: plain frozen objects carrying a host id (a Class in the real crate).
-const node = id => Object.freeze({ id });
-const listeners = new Map();
-globalThis.__suRoot = node(0);
-globalThis.__suCreate = (kind, value) => node(__op("create", -1, kind, value));
-globalThis.__suInsert = (p, n, b) => { __op("insert", p.id, String(n.id), b ? String(b.id) : ""); };
-globalThis.__suRemove = n => { __op("remove", n.id, "", ""); };
-globalThis.__suSet = (n, k, v) => { __op("set", n.id, k, v); };
-globalThis.__suListen = (n, cb) => { if (cb) listeners.set(n.id, cb); else listeners.delete(n.id); __op("listen", n.id, cb ? "on" : "off", ""); };
-globalThis.__suDispatch = (id, payload) => { const cb = listeners.get(id); if (!cb) throw new Error("no listener " + id); cb(payload, true); };
-"#;
+const PRELUDE: &str = include_str!("prelude.js");
 
 #[derive(Default)]
 struct Host {
