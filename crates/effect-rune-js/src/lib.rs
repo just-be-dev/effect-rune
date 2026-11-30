@@ -57,7 +57,9 @@ impl Script {
     fn load(&self) -> Result<Vec<u8>, String> {
         match &self.source {
             Source::Bytes(b) => Ok(b.to_vec()),
-            Source::File(p) => std::fs::read(p).map_err(|e| format!("reading {}: {e}", p.display())),
+            Source::File(p) => {
+                std::fs::read(p).map_err(|e| format!("reading {}: {e}", p.display()))
+            }
         }
     }
 }
@@ -418,9 +420,8 @@ impl<F: FnMut(Outbound)> Js<F> {
             if self.rt.is_job_pending() || (next >= 0.0 && next <= self.now_ms()) {
                 continue;
             }
-            return (next >= 0.0).then(|| {
-                self.start + Duration::from_secs_f64(next.max(0.0) / 1000.0)
-            });
+            return (next >= 0.0)
+                .then(|| self.start + Duration::from_secs_f64(next.max(0.0) / 1000.0));
         }
     }
 
@@ -455,7 +456,10 @@ impl<F: FnMut(Outbound)> Js<F> {
                 dispatch.call::<_, ()>((ev,))
             };
             if let Err(err) = call() {
-                log(Level::Error, &format!("dispatching {}: {}", e.name, caught(&ctx, err)));
+                log(
+                    Level::Error,
+                    &format!("dispatching {}: {}", e.name, caught(&ctx, err)),
+                );
             }
         });
         self.disarm();
@@ -556,7 +560,10 @@ fn caught<'js>(ctx: &Ctx<'js>, err: rquickjs::Error) -> String {
 }
 
 fn show<'js>(ctx: &Ctx<'js>, v: Value<'js>) -> String {
-    if let Some(e) = v.as_object().and_then(|o| Exception::from_object(o.clone())) {
+    if let Some(e) = v
+        .as_object()
+        .and_then(|o| Exception::from_object(o.clone()))
+    {
         return caught_exception(&e);
     }
     ctx.json_stringify(v)

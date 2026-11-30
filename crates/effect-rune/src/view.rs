@@ -211,6 +211,12 @@ impl<S: 'static> EffectView<S> {
         let Some(n) = self.nodes.get(&id) else {
             return error_card("Missing node", &format!("node {id} was never sent"), kit);
         };
+        // A registration picks its own root key (a labelled Kit slider keys its root
+        // `{key}-field`), which a memo would replace, so registered nodes build each time their
+        // parent does. They are leaves or cheap wrappers; their children still memo below.
+        if matches!(n.rec.kind, Kind::Registered { .. }) {
+            return self.build_node(n, kit);
+        }
         let version = (n.version, self.events.is_some());
         // The memo id is the subtree root's Rune key; memos nest, so ids are scoped by parent.
         memo(n.key.to_string(), version, || self.build_node(n, kit))
@@ -248,29 +254,35 @@ impl<S: 'static> EffectView<S> {
                 };
                 apply_style(t, &r.style, kit)
             }
-            Kind::Registered { name } => {
-                let Some(reg) = self.registry.get(name) else {
-                    return error_card("Unknown view", name, kit);
-                };
-                let children = if reg.is_container() {
-                    self.children(n, kit)
-                } else {
-                    Vec::new()
-                };
-                let cx = NodeCx {
-                    node: r.id,
-                    key: n.key.clone(),
-                    on: n.on.clone(),
-                    sender: self.events.clone(),
-                    kit,
-                };
-                match reg.build(&r.props, &cx, children) {
-                    Ok(el) => apply_style(el, &r.style, kit),
-                    Err(e) => {
-                        eprintln!("effect-rune: props for {name} (node {}): {e}", r.id);
-                        error_card(&format!("Bad props for {name}"), &e, kit)
-                    }
-                }
+            Kind::Registered { name } => self.build_registered(n, name, kit),
+        }
+    }
+
+    fn build_registered(&self, n: &Node, name: &str, kit: &Kit) -> El {
+        let r = &n.rec;
+        let Some(reg) = self.registry.get(name) else {
+            return error_card("Unknown view", name, kit);
+        };
+        let children = if reg.is_container() {
+            self.children(n, kit)
+        } else {
+            Vec::new()
+        };
+        let cx = NodeCx {
+            node: r.id,
+            key: n.key.clone(),
+            on: n.on.clone(),
+            sender: self.events.clone(),
+            kit,
+        };
+        match reg.build(&r.props, &cx, children) {
+            // A registration that keyed its root keeps that key; otherwise the node's
+            // key goes on it, for springs, focus, accessibility and tests.
+            Ok(el) if el.key_ref().is_some() => apply_style(el, &r.style, kit),
+            Ok(el) => apply_style(el.key(n.key.to_string()), &r.style, kit),
+            Err(e) => {
+                eprintln!("effect-rune: props for {name} (node {}): {e}", r.id);
+                error_card(&format!("Bad props for {name}"), &e, kit)
             }
         }
     }
