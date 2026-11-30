@@ -1,0 +1,4 @@
+[env]
+# `cargo test` writes the TypeScript protocol types (ts-rs) into the npm package.
+TS_RS_EXPORT_DIR = { value = "packages/effect-rune/src/protocol", relative = true }
+TS_RS_LARGE_INT = "number"

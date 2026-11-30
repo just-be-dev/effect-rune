@@ -11,11 +11,11 @@ rune.workspace = true
 rune-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ts-rs = { workspace = true, optional = true }
-
-[features]
-# Generates the TypeScript protocol types (`cargo test -p effect-rune --features ts export_bindings`).
-ts = ["dep:ts-rs"]
+# Derives the TypeScript copies of the protocol types; `cargo test` writes them (see .cargo/config.toml).
+ts-rs.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
