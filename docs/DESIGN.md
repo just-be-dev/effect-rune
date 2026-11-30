@@ -1,27 +1,23 @@
 # effect-rune: design
 
-Status: draft for review, v2. No code yet beyond the throwaway checks in
+Status: draft for review, v3. No code yet beyond the throwaway checks in
 [`spikes/`](../spikes/README.md).
 
 effect-rune lets you write a UI in TypeScript with [Effect](https://effect.website) v4 and
 [`@effect/ui`](https://github.com/Effect-TS/ui) (components, Model, messages, Commands), and show it
-in a native [Rune](https://github.com/anomalyco/rune) window. It plays the role
-[effect-swiftui](https://github.com/tanvesh01/effect-swiftui) plays for SwiftUI, but its design
-follows Rune's model rather than effect-swiftui's. We use effect-swiftui to learn how `@effect/ui`
-plugs into a non-DOM renderer (the `Host` interface, controlled values, scoped lifetimes, teardown);
-its bridge, globals and threading are SwiftUI-shaped and we do not copy them.
+in a native [Rune](https://github.com/anomalyco/rune) window. The TypeScript side is an `@effect/ui`
+host; the Rust side is a Rune app that renders what that host commits.
 
-| | effect-swiftui | effect-rune |
-| --- | --- | --- |
-| TS adapter (npm) | `effect-swiftui` | `effect-rune` |
-| JS engine | JavaScriptCore, on the main actor | QuickJS via `rquickjs`, on its own thread |
-| What crosses the bridge | one call per host op, props as strings | one `Commit` per flush: changed node records, as owned Rust data |
-| Native side | Swift mirror tree rendered by SwiftUI | a plain-data `EffectView` in the Rune app's state, turned into `El` by the view function |
-| App-supplied views | `NativeViewRegistration` (Decodable props, Encodable events) | `Registration` (serde props and events, builds an `El`), the same API the built-in Kit controls use |
+| Part | What it is |
+| --- | --- |
+| npm `effect-rune` | `Host<RuneNode>` for `@effect/ui`, the `h`/`kit` vocabulary, `defineRuneView` |
+| JS runtime | QuickJS via `rquickjs`, on its own `effect-js` thread |
+| Bridge | one `Commit` per flush: the records of changed nodes, as owned Rust data |
+| Rust side | a plain-data `EffectView` in the Rune app's state, turned into `El`s by the view function |
+| App-supplied views | `Registration` (serde props and events, builds an `El`), the same API the built-in Kit controls use |
 
-Versions this design was checked against: effect-swiftui `main` (pins `effect` 4.1.7 and
-`@effect/ui` from `pkg.pr.new` at `82a1750`), Effect-TS/ui `85b64f6`, Rune `45e2375`, rquickjs 0.15.0
-(quickjs-ng 0.18), boa_engine 0.22.
+Versions this design was checked against: `effect` 4.1.7, `@effect/ui` from `pkg.pr.new` at
+`82a1750` (Effect-TS/ui main is at `85b64f6`), Rune `45e2375`, rquickjs 0.15.0 (quickjs-ng 0.18).
 
 ## 1. Architecture
 
@@ -98,58 +94,75 @@ at **82 µs median, 129 µs p99** over 200 presses of the counter (`spikes/quick
 Commands that outlive the event (an `Effect.sleep`, an HTTP call) keep running on the JS thread and
 produce commits whenever they finish; the UI thread never polls JS.
 
-## 2. JS engine
+## 2. JS runtime: rquickjs
 
-### Requirements
+effect-rune runs the bundle in QuickJS (the quickjs-ng fork) through
+[`rquickjs`](https://github.com/DelSkayn/rquickjs) 0.15, in the `effect-rune-js` crate. It runs
+Effect v4.1.7 and `@effect/ui` unmodified, adds about 1 MB to the binary, and builds with `cc` alone
+for macOS, Windows, Linux and iOS (no JIT, so nothing iOS forbids).
 
-- Runs Effect v4 and `@effect/ui` unmodified: ES2022+ (classes with private fields, generators),
-  Promises with a microtask queue, `Symbol.for`, `globalThis`, `TextEncoder` (polyfilled, as
-  effect-swiftui's `runtime.js` does).
-- We own the event loop: the host drains microtasks and runs timers, so the JS thread can block on
-  its channel until the next event or timer deadline and use no CPU when idle.
-- Embeddable on a thread we create, with cheap calls from Rust into JS and back.
-- Builds for macOS first, then Windows, Linux, iOS (no JIT allowed), and fits the web story.
-- Small and fast to start: a Rune hello-world is a few MB and opens in well under 100 ms.
+### What the bundle gets
 
-### Options
+The TS entry is bundled with `bun build` into one IIFE (about 180 KB minified for the counter). Before
+it runs, `effect-rune-js` evaluates a small prelude that gives Effect what a browser or Node would:
 
-| | rquickjs (quickjs-ng) | deno_core / rusty_v8 (V8) | Boa | JavaScriptCore (system) |
-| --- | --- | --- | --- | --- |
-| Effect v4 + @effect/ui | **Measured: works** (counter, scoped lifetimes, failure isolation, on a worker thread) | Works (Deno/Node run Effect) | **Measured: counter works**, 4× slower eval | Works (effect-swiftui ships on it) |
-| Binary cost | ~1 MB (spike binary 1.09 MB stripped) | Adds tens of MB per target; prebuilt `librusty_v8` archives per target (~90–100 MB for debug) | ~6–7 MB (spike 7.2 MB) | 0 on Apple, not available elsewhere (WebKitGTK on Linux only, nothing on Windows) |
-| Startup (ctx + 182 KB bundle + first mount) | **15–38 ms** (varies run to run on the same machine) | not measured; a V8 startup snapshot should beat QuickJS | 150 ms | not measured |
-| Event → batch | **0.1–0.2 ms** in-thread, 0.08–0.13 ms round trip from another thread | not measured (JIT; expected faster) | 0.4–1 ms | not measured |
-| Microtasks / timers | `Ctx::drain_jobs`, `Runtime::is_job_pending`; timers are ours | Full event loop (tokio), timers built in | `Context::run_jobs`, job executor trait; timers are ours | Microtasks automatic; timers ours (as effect-swiftui does) |
-| Threading | `Runtime` is `!Send` without the `parallel` feature: create it on the JS thread and never move it (what the spike does) | One isolate per thread | `!Send`, same approach | Any thread, one at a time |
-| iOS | **Cross-compiles** to `aarch64-apple-ios` (checked, `bindgen` feature) | Possible only jitless; heavy build, not supported by deno_core upstream | Pure Rust, should work | System framework |
-| Web (wasm32) | Possible but pointless: the browser has a JS engine | No | Possible | n/a |
-| Maintenance | quickjs-ng is active (bnoordhuis, saghul); rquickjs releases every few months | Deno team, very active, but V8 upgrades churn the Rust API and the build | Active, 95.6% test262, MSRV moves fast (0.22 needs Rust 1.91) | Apple |
-| Build | `cc` only, ~10 s | Downloads a prebuilt V8 per target or a 30-min source build | Pure Rust, ~1 min release | Apple only |
+- `console.*` → the runtime's log sink (Rust `tracing` by default).
+- `performance.now()` → the JS thread's monotonic clock.
+- `setTimeout`/`setInterval`/`clearTimeout`/`clearInterval`, implemented as a timer heap in the
+  prelude that the event loop runs (below). Effect's scheduler yields through `setTimeout(0)`, so
+  timers must be cheap.
+- `TextEncoder`/`TextDecoder` polyfills (QuickJS has neither).
+- The bridge globals the adapter calls: `__rune.commit(commit)`, `__rune.call(name, args)` for host
+  functions, and the adapter registers `__rune.dispatch(event)` for Rust to call.
 
-Others considered and dropped: Hermes (built for React Native's JS, Rust bindings are not
-maintained, would need its own Promise/microtask integration); SpiderMonkey via `mozjs` (Servo's
-build, large and hard to cross-compile); Nova/Kiesel-class engines (not complete enough for Effect
-yet).
+No module loader, no `fetch`: IO goes through host functions the app registers.
 
-### Recommendation: rquickjs
+### The `effect-js` thread
 
-rquickjs on quickjs-ng. It ran Effect v4.1.7 + `@effect/ui` unmodified in the spike, including on a
-dedicated thread with its own event loop (about 1 MB, under 40 ms to first mount, about 0.1 ms per
-event), it lets Rust own the microtask drain and the timer clock, and it builds for iOS with nothing
-but `cc`. V8 would be faster per event but costs tens of MB of binary and a heavy build for no gain
-at UI-event scale; with JS off the UI thread, engine speed affects how soon a reply arrives, not
-whether frames drop. Boa works but is 4× slower to start and its MSRV runs ahead of stable.
+`rquickjs::Runtime` is `!Send` (we do not enable the `parallel` feature), so `EffectRuntime::spawn`
+creates the thread first and builds the runtime and context on it; they never move. The thread's
+loop:
 
-Keep the engine behind a small internal trait (`Engine`: eval, call global, drain jobs, register
-host function) so we can:
+```text
+loop {
+    settle:   drain microtasks (Runtime::is_job_pending / Ctx::drain_jobs)
+              run due timers, repeat until no job is pending and no timer is due
+    flush:    if the adapter produced a commit, convert it to Rust types and post it
+              with AppHandle::update
+    wait:     inbox.recv_timeout(next timer deadline), or recv() with no timers
+    handle:   Event → __rune.dispatch, HostReply → resolve the pending Promise,
+              Reload → re-evaluate (M4), Shutdown → teardown and exit
+}
+```
 
-- on **web**, skip QuickJS: run the bundle in a Web Worker in the page's own JS engine and post
-  commits to the Rune wasm module on the main thread. The protocol (section 3) is the same; the
-  transport is `postMessage` + `serde-wasm-bindgen` instead of a Rust channel.
-- swap in V8 later if a heavy app needs JIT speed on desktop.
+Idle, the thread blocks on its inbox and uses no CPU. The spike runs this loop: 82 µs median,
+129 µs p99 from sending a press to receiving the commit, over 200 presses.
 
-Precompile bundles to QuickJS bytecode (`rquickjs::Module::write`) at build time once startup
-matters: it skips parsing the 180 KB bundle, which is most of the startup time.
+### Limits and failures
+
+- **Time**: `Runtime::set_interrupt_handler` checks a deadline per dispatch or timer callback
+  (default 250 ms, like rune-luau's budget). Past it the callback is interrupted, the stack is logged,
+  and the view keeps its last good commit.
+- **Memory**: `Runtime::set_memory_limit` (default 64 MB; the counter uses 1.2 MB of heap).
+- **Exceptions**: an uncaught error on start, or a dead runtime later, is sent as a `Commit` that
+  marks the surface failed; the view shows an error card with the message and stack, as rune-luau
+  does. Failures inside components are `@effect/ui`'s to isolate and never reach us.
+- **Stack**: the thread gets an 8 MB stack and `Runtime::set_max_stack_size` slightly below it.
+
+### Startup
+
+Context and prelude take about 1 ms; parsing and running the 180 KB bundle to the first commit took
+15–38 ms in the spike. Most of that is parsing, so M3 adds build-time precompilation to QuickJS
+bytecode (`rquickjs::Module::write`, loaded with `Module::load`) if startup passes 50 ms. The window
+opens without waiting: the `EffectView` shows a placeholder until the first commit.
+
+### Building
+
+`rquickjs` with features `futures` (Promise ↔ Rust future for host functions) and `bindgen` (needed
+when cross-compiling, including iOS). The iOS build needs `IPHONEOS_DEPLOYMENT_TARGET` set, or
+linking fails. On the web there is no QuickJS: the bundle runs in a Web Worker in the browser's own
+engine and the same protocol travels over `postMessage` (M7), so `effect-rune` itself does not
+depend on `rquickjs`.
 
 ## 3. Protocol
 
@@ -225,23 +238,18 @@ with `serde-wasm-bindgen`.
 
 ### 3.4 Threads and the event loop
 
-- **`effect-js` thread** (one per `EffectRuntime`): creates the QuickJS runtime, evaluates the
-  bundle, and loops: `recv_timeout(next timer deadline)` on its inbox (events, host IO completions,
-  shutdown), dispatch, drain microtasks, run due timers, repeat until settled, then send at most one
-  commit. Idle, it blocks and costs nothing. Timers use the thread's own monotonic clock;
-  `performance.now()` reads the same clock.
+- **`effect-js` thread** (one per `EffectRuntime`): owns QuickJS and runs the loop in section 2;
+  sends at most one commit per settle. Timers and `performance.now()` use its monotonic clock.
 - **UI thread**: never runs JS. It applies commits in `update`s (Rune guarantees call order), builds
   `El`s, runs handlers that only send events.
 - **Host IO** (HTTP, files, app services): host functions the app registers; JS calls them, they run
   on Rune's task pool (`rune::task::spawn`) or the app's own threads, and complete by posting to the
   JS inbox. Calls that need app state go through `AppHandle::update` and post their result back.
-- **Budget**: a long synchronous JS computation no longer freezes the window; it only delays
-  replies. QuickJS's interrupt handler still stops runaway code past a configurable limit (rune-luau
-  uses 250 ms) and logs the stack; the view keeps its last good commit. Memory limit via
-  `Runtime::set_memory_limit` (the counter uses 1.2 MB of heap).
+- **Budget**: a long synchronous JS computation does not freeze the window; it only delays
+  replies. The time and memory limits in section 2 stop runaway code.
 - **Teardown**: dropping the `EffectRuntime` (or closing the window) sends `Shutdown`; the JS thread
-  runs the `onClose` releases (`@effect/ui` scope finalizers, including async ones, as effect-swiftui's
-  `lifetime` fixture expects) until they settle or a timeout passes, then exits.
+  runs the `onClose` releases (`@effect/ui` scope finalizers, including async ones) until they
+  settle or a timeout passes, then exits.
 
 ## 4. Mapping onto Rune
 
@@ -273,7 +281,7 @@ springs, focus and scroll state follow the right element.
 The `lens` lets handlers and Kit controls reach node-local state in `S` (a text field's `TextEdit`,
 section 4.3), the way Rune code routes edits with `.on_edit(|s| &mut s.field)`.
 
-### 4.2 Vocabulary: Rune's, not SwiftUI's
+### 4.2 Vocabulary
 
 Tags are Rune's own building blocks, named and shaped the way rune-luau exposes them to Luau
 (`ui.row`, `ui.col`, `ui.box`, `ui.text`, `ui.spacer`, `ui.virtualList`), so a Rune user reads the
@@ -297,7 +305,7 @@ registrations shipped in `effect-rune-kit`, built with the same API an app uses 
 ### 4.3 Controlled inputs across a thread
 
 `@effect/ui` treats `checked`/`value` as controlled: the Model decides the value, and a user edit the
-Model rejects must be put back. effect-swiftui does this synchronously in JS. Here the edit happens
+Model rejects must be put back. Here the edit happens
 on the UI thread and the Model answers a moment later, so we use revisions:
 
 - The UI thread applies an edit locally at once (the `TextEdit` lives in the node, reached through
@@ -467,7 +475,7 @@ effect-rune/
 │   ├── form/                  # text fields, controlled values, validation in the Model
 │   ├── feed/                  # virtualList, async Commands, host functions, Live progress
 │   └── gallery/               # every tag, used by headless snapshot tests
-├── spikes/                    # throwaway engine checks (exists)
+├── spikes/                    # throwaway runtime checks (exists)
 └── docs/DESIGN.md
 ```
 
@@ -490,7 +498,7 @@ effect-rune/
 | --- | --- | --- |
 | M0 | Skeleton | Cargo + bun workspaces, Rune git dep builds, CI on macOS (fmt, clippy, test, `bun test`, typecheck), protocol types with generated TS. |
 | M1 | Counter | `effect-js` thread with timers and teardown; adapter (`Host` → dirty set → `Commit`); `EffectView` apply + memoized view; `row`/`col`/`box`/`text`/`spacer`; Kit `button`/`checkbox`/`slider`; `hold_frame` on events. Tests: TS adapter against a fake transport; Rust apply/view unit tests; headless Rune run that presses the button and reads the element tree. |
-| M2 | Real apps | Registrations (leaf, container, typed events, schema fixture test), `textField` with revisioned controlled values, `scroll`, full `style`, Kit tokens, error cards, focus/scroll requests, `examples/presets` and `examples/form`. Port effect-swiftui's `lifetime` and `failures` fixtures as headless tests. |
+| M2 | Real apps | Registrations (leaf, container, typed events, schema fixture test), `textField` with revisioned controlled values, `scroll`, full `style`, Kit tokens, error cards, focus/scroll requests, `examples/presets` and `examples/form`. Headless tests for scoped lifetimes (acquire/release order, async finalizers) and failure isolation. |
 | M3 | Async, lists, motion | Host functions with off-thread completion, `virtualList` (+ benchmark to decide windowing), transitions, `matched`, commit motion, `Live` bindings, `examples/feed`. Bytecode precompile if startup > 50 ms. |
 | M4 | Dev loop | `watch`: rebuild and reload the bundle, keeping Model state through `@effect/ui`'s `hot` hook where it applies. |
 | M5 | Windows, Linux | CI on both; nothing engine-specific expected. |
@@ -499,11 +507,11 @@ effect-rune/
 
 ### Risks
 
-1. **`@effect/ui` is pre-release and moving.** effect-swiftui pins a `pkg.pr.new` build
-   (`82a1750`); `Effect-TS/ui` main is already far ahead (`85b64f6`), and `Host` is marked
-   experimental with members added over time. Effect v4's `main` breaks things after 4.1.7.
-   Mitigation: pin both, port effect-swiftui's compatibility fixtures as our regression suite, keep
-   the adapter small.
+1. **`@effect/ui` is pre-release and moving.** It ships only as `pkg.pr.new` builds; the one we
+   pin (`82a1750`) is already behind main (`85b64f6`), and `Host` is marked experimental with
+   members added over time. Effect v4's `main` breaks things after 4.1.7. Mitigation: pin both,
+   keep a fixture suite (lifetimes, failures, controlled inputs) as our regression check, keep the
+   adapter small.
 2. **Rune is young and unpublished.** Git dependency on a fast-moving repo (`0.0.1`, large API), a
    moving toolchain pin, and APIs we lean on (`memo`, `AppHandle::update`, `hold_frame`, `Live`,
    `TextEdit` lenses, Kit builders) may change. Rune's scripting story is Luau, so upstream may not
@@ -515,19 +523,7 @@ effect-rune/
    UI that changes structure on press can show one frame of the old state there.
 
 Smaller: a commit records full nodes, so a node with a huge prop (a long text, a big array for a
-registration) re-sends it on any change; split such data into children if it shows up. Boa/V8 fallbacks would need their own prelude work. The QuickJS iOS build needs
-`IPHONEOS_DEPLOYMENT_TARGET` set or linking fails.
-
-### What effect-swiftui taught us, and where we differ
-
-- How `@effect/ui` drives a native host: a JS-side node tree for `parentOf`/`nextOf`, `controlled`
-  props, `runsMounts`, custom leaves and containers with JSON-only props, `onClose` releasing scopes
-  (with async finalizers) before the surface goes. All of that carries over.
-- Its `Tests/compatibility` fixtures (`lifetime`, `failures`, `form`) are the best spec of expected
-  behaviour; we port them.
-- What we do differently, because Rune is not SwiftUI: JS off the UI thread, state records instead
-  of host ops, Rune's vocabulary and Kit instead of SwiftUI's six tags, motion and continuous values
-  handled by Rune.
+registration) re-sends it on any change; split such data into children if it shows up.
 
 ### Open questions for you
 
@@ -535,27 +531,26 @@ registration) re-sends it on any change; split such data into children if it sho
    (`effect-rune run app.ts` opens a window with the Kit registry)?
 2. **Web priority**: is the browser target (M7) wanted, given the TS could also run as a plain web
    app there?
-3. **Engine**: QuickJS only for now with the trait internal, or V8 as a supported desktop option?
-4. **Upstream**: should we ask the Rune maintainers to expose rune-luau's prop decoder (`style`
+3. **Upstream**: should we ask the Rune maintainers to expose rune-luau's prop decoder (`style`
    names → `El`) for reuse, or own a copy?
-5. **Kit coverage**: which rune-kit components matter first beyond button, checkbox, switch, slider,
+4. **Kit coverage**: which rune-kit components matter first beyond button, checkbox, switch, slider,
    text field and segmented control?
-6. **Spikes**: keep `spikes/` in the repo or drop it after review?
+5. **Spikes**: keep `spikes/` in the repo or drop it after review?
 
 ## Appendix: spike results
 
-See [`spikes/README.md`](../spikes/README.md) to reproduce. Release builds on an M-series Mac,
-effect-swiftui bundles (Effect 4.1.7 + `@effect/ui@82a1750`, 180–206 KB minified IIFE). Times vary
+See [`spikes/README.md`](../spikes/README.md) to reproduce. Release builds on an M-series Mac, with
+Effect 4.1.7 + `@effect/ui@82a1750` bundles (180–206 KB minified IIFE) and a mock host. Times vary
 by about 2× between runs on the same machine; ranges cover the runs we did.
 
-| | rquickjs 0.15 | boa_engine 0.22 |
-| --- | --- | --- |
-| Binary (stripped, spike + engine) | 1.09 MB | 7.2 MB |
-| Context + prelude | 0.6–2 ms | 1–7 ms |
-| Eval + first mount, counter (31 host ops) | 15–38 ms | 152 ms |
-| Press → patched title, same thread | 0.1–0.2 ms | 0.43–1.05 ms |
-| Press → batch back, JS on its own thread (200 presses) | p50 82 µs, p99 129 µs | not run |
-| JS heap after mount + 4 events | 1.17 MB | n/a |
-| `lifetime` fixture: scoped acquire/release around root replacement, async finalizer with `Effect.sleep` | correct order (`acquire 1, release 1, acquire 2, …`) | not run |
-| `failures` fixture: child Command dies | child replaced by `Child unavailable`, parent keeps running | not run |
-| `aarch64-apple-ios` cross-compile | builds | not tried |
+| rquickjs 0.15 | |
+| --- | --- |
+| Binary (stripped, spike + engine) | 1.09 MB |
+| Context + prelude | 0.6–2 ms |
+| Eval + first mount, counter (31 host ops) | 15–38 ms |
+| Press → patched title, same thread | 0.1–0.2 ms |
+| Press → batch back, JS on its own thread (200 presses) | p50 82 µs, p99 129 µs |
+| JS heap after mount + 4 events | 1.17 MB |
+| Scoped lifetimes: acquire/release around root replacement, async finalizer with `Effect.sleep` | correct order (`acquire 1, release 1, acquire 2, …`) |
+| Failure isolation: a child's Command dies | child replaced by its fallback, parent keeps running |
+| `aarch64-apple-ios` cross-compile | builds |
