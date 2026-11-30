@@ -1,0 +1,21 @@
+[package]
+name = "effect-rune"
+description = "Render @effect/ui commits as Rune elements: EffectView, Registration, Registry, protocol types."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune.workspace = true
+rune-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+# Generates the TypeScript protocol types (`cargo test -p effect-rune --features ts export_bindings`).
+ts = ["dep:ts-rs"]
+
+[lints]
+workspace = true
