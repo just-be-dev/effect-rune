@@ -1,20 +1,23 @@
 # effect-rune: design
 
-Status: draft for review, v5. No code yet beyond the throwaway checks in
+Status: draft for review, v6. No code yet beyond the throwaway checks in
 [`spikes/`](../spikes/README.md).
 
 effect-rune lets you write a UI in TypeScript with [Effect](https://effect.website) v4 and
 [`@effect/ui`](https://github.com/Effect-TS/ui) (components, Model, messages, Commands), and show it
 in a [Rune](https://github.com/anomalyco/rune) window. The TypeScript side is an `@effect/ui`
-host; the Rust side is a Rune app that renders what that host commits. It ships three ways
-(section 6): as a **library** you embed in your own Rune app, as a **runner** (`effect-rune run
-app.ts`) for apps with no Rust, and on the **web**, where the bundle runs in a Web Worker and Rune
-draws to a canvas.
+host; the Rust side is a Rune app that renders what that host commits. It ships two ways
+(section 6): as a **library** you embed in your own Rune app, and as a prebuilt **runner**
+(`effect-rune run app.ts`) so TS developers need no Rust or Rune setup.
+
+effect-rune is for native apps on the platforms Rune supports natively: macOS, Windows and Linux
+first, then iOS. It does not target the web: `@effect/ui` already renders to the DOM there, so a
+browser build of the same app needs no Rune.
 
 | Part | What it is |
 | --- | --- |
 | npm `@just-be/effect-rune` | `Host<RuneNode>` for `@effect/ui`, the `h`/`kit` vocabulary, `defineRuneView`, the `effect-rune` CLI |
-| JS runtime | QuickJS via `rquickjs` on its own `effect-js` thread; a Web Worker on the web |
+| JS runtime | QuickJS via `rquickjs` on its own `effect-js` thread |
 | Bridge | one `Commit` per flush: the records of changed nodes, as owned Rust data |
 | Rust side | a plain-data `EffectView` in the Rune app's state, turned into `El`s by the view function |
 | App-supplied views | `Registration` (serde props and events, builds an `El`), the same API the built-in Kit controls use |
@@ -164,9 +167,7 @@ opens without waiting: the `EffectView` shows a placeholder until the first comm
 
 `rquickjs` with features `futures` (Promise ↔ Rust future for host functions) and `bindgen` (needed
 when cross-compiling, including iOS). The iOS build needs `IPHONEOS_DEPLOYMENT_TARGET` set, or
-linking fails. On the web there is no QuickJS: the bundle runs in a Web Worker in the browser's own
-engine and the same protocol travels over `postMessage` (section 7), so `effect-rune` itself does not
-depend on `rquickjs`.
+linking fails.
 
 ## 3. Protocol
 
@@ -240,8 +241,7 @@ registration decodes them into its own `Props` on the UI thread; a decode error 
 card in place of the node and logs the error.
 
 Events go the other way as Rust values; the JS thread converts them to JS values (`IntoJs`) and
-calls the adapter's dispatch. On the web, both directions are `postMessage` structured clones read
-with `serde-wasm-bindgen`.
+calls the adapter's dispatch.
 
 ### 3.4 Threads and the event loop
 
@@ -374,7 +374,7 @@ Animation stays in Rune; JS describes intent:
   plan: "high-frequency values … never go through models"). Optional smoothing with `Live::smooth(spring)`.
 - **Press-to-reply in one frame**: event handlers call `tx.hold_frame(max)` (Rune: "defers the
   upcoming redraw … while waiting for another thread's reply"). On macOS, Windows and Linux the
-  reply usually lands in the same frame as the press. `hold_frame` is a no-op on iOS, web and
+  reply usually lands in the same frame as the press. `hold_frame` is a no-op on iOS and
   headless; there the reply lands a frame later.
 
 Reduced motion is Rune's job and needs nothing from us.
@@ -467,42 +467,42 @@ h.col.style({ gap: 8, pad: 16 }).children(
 `defineRuneView` can take a `Schema` for the event; a fixture test per example serializes every
 Rust event variant and decodes it with the TS schema, so the two halves of the contract are checked.
 
-## 6. Three ways to ship
+## 6. Two ways to ship
 
-The same TS app runs in three hosts. All three use the same adapter, the same `Commit`/`Event`
-protocol and the same `EffectView` on the Rune side; they differ in who owns the Rust `main` and
-where the JS runs.
+The same TS app runs in both. They use the same adapter, the same `Commit`/`Event` protocol, the
+same QuickJS runtime on the `effect-js` thread and the same `EffectView` on the Rune side; they
+differ in who owns the Rust `main`.
 
-| | Library | Runner | Web |
-| --- | --- | --- | --- |
-| You write | Rust app + TS | TS only | TS (+ Rust if you embed the library) |
-| Rust `main` | yours | prebuilt `effect-rune` binary | Rune's wasm entry (yours, or the prebuilt runner's) |
-| JS runs in | QuickJS on the `effect-js` thread | QuickJS on the `effect-js` thread | the browser's engine, in a Web Worker |
-| Custom views | `Registration`s | Kit + layout tags only | as library or runner |
-| Host functions | your Rust, any you register | the runner's standard services | browser APIs in the worker, plus your Rust on the main thread |
+| | Library | Runner |
+| --- | --- | --- |
+| You write | Rust app + TS | TS only |
+| You install | Rust toolchain, Rune (git dep) | `npm i @just-be/effect-rune` |
+| Rust `main` | yours | prebuilt `effect-rune` binary (or a custom runner, below) |
+| Custom views | `Registration`s | Kit + layout tags only |
+| Host functions | your Rust, any you register | the runner's standard services |
 
-Every TS entry ends the same way, so one file works in all three:
+Every TS entry ends the same way, so one file works in both:
 
 ```ts
 import { RuneApp } from "@just-be/effect-rune"
 RuneApp.run(App) // App: the root @effect/ui component
 ```
 
-`RuneApp.run` picks the transport at startup: the `__rune` globals from the native prelude, or
-`postMessage` when it finds itself in a worker. Before the first commit it sends a `Hello` with the
-protocol version; a native host or web runner that speaks a different version shows an error card
-naming both versions instead of rendering garbage.
+`RuneApp.run` connects to the `__rune` globals from the native prelude. Before the first commit it
+sends a `Hello` with the protocol version; a host that speaks a different version shows an error
+card naming both versions instead of rendering garbage.
 
 ### 6.1 Library
 
 Sections 2–5: your Rune app owns `S`, puts an `EffectView` in it, registers its own views and host
 functions, and starts `EffectRuntime::spawn`. `effect-rune-build` bundles the TS from `build.rs`.
-This is the base the other two are built on.
+This is the base the runner is built on.
 
 ### 6.2 Runner: `effect-rune run app.ts`
 
 For apps with no Rust. The runner is the library with fixed choices, compiled once and shipped as
-a binary.
+a binary per platform, so a TS developer never installs Rust, Rune's toolchain pin or its system
+build dependencies.
 
 **Commands** (the `effect-rune` npm bin):
 
@@ -510,7 +510,6 @@ a binary.
   bundle in the open window (`@effect/ui`'s `hot` hook keeps Model state where it can).
 - `effect-rune bundle app.ts -o app.js`: the bundle alone (what `effect-rune-build` calls too, so
   library and runner bundles are built the same way).
-- `effect-rune build --web app.ts -o dist/`: a static site (section 7).
 - `effect-rune init [--rust]`: a new TS app, or with `--rust` a custom runner crate next to it.
 
 **Bundling and loading.** The bin is a small Node script (also runs under Bun). It bundles the
@@ -535,12 +534,12 @@ custom runner. Themes are picked by name (`"theme": "opencode"`) from the theme 
 of standard services, exposed to TS as Effect layers from `@just-be/effect-rune/services` and provided by
 `RuneApp.run`:
 
-| Service | TS | Runner (native) | Web |
-| --- | --- | --- | --- |
-| HTTP | Effect `HttpClient` layer | Rust HTTP client on Rune's task pool | the worker's `fetch` |
-| Preferences | `KeyValueStore` layer | Rune's `prefs` in the app's config dir | IndexedDB |
-| Files | `RuneFiles` (app data dir, open/save dialogs) | `std::fs` + Rune's file dialogs | open/save via the page; no app dir |
-| Clipboard, open URL, notifications | `RuneShell` | Rune's clipboard and `Tx::open_url` inside an `AppHandle::update`; `rune-notify` | through the main thread |
+| Service | TS | Runner |
+| --- | --- | --- |
+| HTTP | Effect `HttpClient` layer | Rust HTTP client on Rune's task pool |
+| Preferences | `KeyValueStore` layer | Rune's `prefs` in the app's config dir |
+| Files | `RuneFiles` (app data dir, open/save dialogs) | `std::fs` + Rune's file dialogs |
+| Clipboard, open URL, notifications | `RuneShell` | Rune's clipboard and `Tx::open_url` inside an `AppHandle::update`; `rune-notify` |
 
 Each call is `__rune.call(name, args)` returning a Promise (section 2); the runner runs it off the UI
 thread and resolves it through the JS inbox. The set is small on purpose: each service is a public
@@ -569,8 +568,7 @@ npm installs only the one for the machine:
 
 - `@just-be/effect-rune-darwin-arm64`, `@just-be/effect-rune-darwin-x64` (M4)
 - `@just-be/effect-rune-linux-x64-gnu`, `@just-be/effect-rune-linux-arm64-gnu`,
-  `@just-be/effect-rune-win32-x64-msvc` (M6)
-- `@just-be/effect-rune-web`: the prebuilt runner wasm and its loader (M5)
+  `@just-be/effect-rune-win32-x64-msvc` (M5)
 
 All are published together with one version; the bin refuses a binary whose version differs. No
 `postinstall` download. Binaries come from CI release builds (`lto`, stripped). Rust users can also
@@ -578,78 +576,12 @@ All are published together with one version; the bin refuses a binary whose vers
 
 ### 6.3 Packaging a finished app
 
-Comes after the desktop platforms (M8). Until then `effect-rune run` is a dev and personal-use tool
-and the web build is a deployable static site. `effect-rune package app.ts` will copy the runner
+Comes after the desktop platforms (M7). Until then `effect-rune run` is a dev and personal-use
+tool. `effect-rune package app.ts` will copy the runner
 binary (prebuilt or custom) and the precompiled bundle into a signed `.app` (notarized), an MSI and an
 AppImage, with the window options from `package.json` as the app's name and icon.
 
-## 7. Web target
-
-### 7.1 Shape
-
-```mermaid
-flowchart LR
-  subgraph W["Web Worker (browser JS engine)"]
-    A["app bundle<br/>@effect/ui + effect-rune adapter"]
-  end
-  subgraph M["Main thread"]
-    L["loader.js"] --> WASM["Rune wasm app<br/>EffectView · Rune web backend"]
-    WASM --> C["canvas[data-rune-canvas]<br/>WebGPU · WebGL2 · CPU-first"]
-  end
-  A -- "postMessage(Commit | LiveSet | Call)" --> WASM
-  WASM -- "postMessage(Event | Reply)" --> A
-```
-
-Rune's web backend (`PLAN.md` §13, `WEB.md`) runs the Rune app on the browser's main thread: winit
-owns one canvas, frames come from `requestAnimationFrame`, drawing is WebGPU with an opt-in WebGL2
-fallback (`webgl` feature) and a CPU canvas while the GPU starts, text input goes through a hidden
-textarea, and accessibility through a DOM mirror. It needs no SharedArrayBuffer and no COOP/COEP
-headers. Rust threads do not exist there.
-
-So on the web, JS runs in a **dedicated Web Worker**, which is the browser's version of the
-`effect-js` thread: the UI thread (main) never runs app JS, as on native.
-
-- **Worker**: the same bundle `effect-rune bundle` produces, unchanged. No prelude: the worker has
-  real timers, `performance`, `TextEncoder` and `fetch`. `RuneApp.run` sees it is in a worker and
-  uses `postMessage` as the transport.
-- **Main thread**: Rune's wasm app with an `EffectView` in `S`, as on native. `effect-rune-web`
-  replaces `effect-rune-js`: `WebRuntime::spawn(worker_url, app.handle(), lens)` creates the worker
-  (`web_sys::Worker`, module type), and its `onmessage` closure decodes each message with
-  `serde-wasm-bindgen` and applies commits with `AppHandle::update`, the same call native uses. The
-  `EventSender` posts `Event`s to the worker.
-- **Protocol**: the same `Commit`, `Event` and `Hello` types (section 3.2), as structured clones
-  instead of rquickjs conversions. The adapter code is identical on both sides of the transport.
-
-### 7.2 What differs from native
-
-- **`Live` bindings**: wasm without the atomics feature has one thread, so the worker cannot hold a
-  `Live` handle. The worker sends `LiveSet { id, value }` messages instead, keeping only the latest
-  value per binding and flushing at most once per animation frame; the main thread calls
-  `Live::set`. Still no commit, no view rerun.
-- **Same-frame replies**: `hold_frame` does nothing on the web, so a reply lands one frame after the
-  input (section 4.7). Local press feedback covers most of it.
-- **Host functions**: in a runner page, standard services use browser APIs in the worker (table in
-  6.2); the few that need the page (clipboard, file pickers, notifications) are a `Call` to the
-  main thread. In a library app built for the web, your Rust host functions run on the main thread
-  (`wasm_bindgen_futures::spawn_local`, Rune's documented pattern for async work on the web) and
-  reply with `Reply`.
-- **Lifecycle**: closing the route calls `AppHandle::quit`; we then post `Shutdown`, give the
-  worker's `onClose` releases a short timeout, and `terminate()` it.
-
-### 7.3 Building and serving
-
-- **Runner**: `effect-rune build --web app.ts -o dist/` writes `index.html`, `loader.js`,
-  `runner_bg.wasm` (prebuilt, from `@just-be/effect-rune-web`) and `app.worker.js` (the bundle). Window
-  options from `package.json` become the page title and Rune's mount options
-  (`canvas_id`, `full_viewport`). Serve the folder from any static host with `.wasm` as
-  `application/wasm`.
-- **Library apps**: Rune's `scripts/web-build.sh your-package` builds the wasm as for any Rune app
-  (`cdylib` + `wasm_bindgen(start)` entry, Rune's `hot` and `native-file-dialog` features off);
-  `effect-rune-build` writes `app.worker.js` next to it.
-- **Browsers**: those Rune's web target supports (WebGPU, or WebGL2 with the `webgl` feature).
-  Rune lists real-device Safari keyboard input as unverified; that applies to us too.
-
-## 8. Package and crate layout
+## 7. Package and crate layout
 
 ```
 effect-rune/
@@ -658,21 +590,19 @@ effect-rune/
 ├── crates/
 │   ├── effect-rune/           # EffectView, Registration, Registry, Emit, protocol types, El building
 │   ├── effect-rune-js/        # EffectRuntime: effect-js thread, rquickjs, prelude, timers, host functions
-│   ├── effect-rune-web/       # WebRuntime: Web Worker transport for wasm32 (replaces effect-rune-js there)
 │   ├── effect-rune-kit/       # rune-kit controls as registrations (Registry::kit())
-│   ├── effect-rune-runner/    # Runner builder (lib) + the prebuilt `effect-rune-runner` binary and wasm
+│   ├── effect-rune-runner/    # Runner builder (lib) + the prebuilt `effect-rune-runner` binary
 │   └── effect-rune-build/     # build.rs helper: runs `effect-rune bundle` into OUT_DIR (→ bytecode later)
 ├── packages/
 │   ├── effect-rune/           # npm "@just-be/effect-rune": adapter, h/kit, defineRuneView, RuneApp, services, CLI bin
-│   ├── platform/              # npm "@just-be/effect-rune-<os>-<arch>": one prebuilt runner binary each (CI-filled)
-│   └── web/                   # npm "@just-be/effect-rune-web": prebuilt runner wasm + loader.js (CI-filled)
+│   └── platform/              # npm "@just-be/effect-rune-<os>-<arch>": one prebuilt runner binary each (CI-filled)
 ├── examples/
 │   ├── counter/               # buttons, toggle, slider, text, keyboard shortcut
 │   ├── presets/               # app registration (segmented picker), container registration
 │   ├── form/                  # text fields, controlled values, validation in the Model
 │   ├── feed/                  # virtualList, async Commands, host functions, Live progress
 │   ├── gallery/               # every tag, used by headless snapshot tests
-│   ├── todo-ts/               # TS only: `effect-rune run` and `effect-rune build --web`, no Cargo.toml
+│   ├── todo-ts/               # TS only: `effect-rune run`, no Cargo.toml
 │   └── presets-runner/        # custom runner: Runner + an app registration
 ├── spikes/                    # runtime checks behind section 2 and the appendix (kept)
 └── docs/DESIGN.md
@@ -683,8 +613,8 @@ effect-rune/
   platform packages, same version. Subpaths: `@just-be/effect-rune/services` (standard host
   services), `@just-be/effect-rune/runtime` (the native prelude's polyfills, for tests). `bin`: `effect-rune`.
 - crates: `effect-rune` does not depend on QuickJS (it only needs the protocol types and an
-  `EventSender`); `effect-rune-js` is the native transport, `effect-rune-web` the wasm one.
-  `effect-rune-runner` depends on all of them, picking the transport by target. Features:
+  `EventSender`, which keeps it testable with a fake transport); `effect-rune-js` is the runtime.
+  `effect-rune-runner` depends on both and on `effect-rune-kit`. Features:
   `effect-rune-js/watch` (reload the bundle when its file changes).
 - Rune is not on crates.io (its crates are `0.0.1`, and `rune-core` on crates.io is a different
   project): git dependency pinned to a rev in the workspace, our crates `publish = false` until Rune
@@ -692,10 +622,10 @@ effect-rune/
 - Examples build their TS from `build.rs` through `effect-rune-build`, so `cargo run -p counter` is
   the one command (Node or Bun on PATH; mise installs it). `todo-ts` runs with
   `bunx effect-rune run app.ts` against the locally built runner.
-- Releases: one CI workflow builds the runner for each platform target and for `wasm32`, fills the
+- Releases: one CI workflow builds the runner for each desktop target, fills the
   platform packages, and publishes all npm packages with one version.
 
-## 9. Plan
+## 8. Plan
 
 ### Milestones (macOS first)
 
@@ -706,10 +636,9 @@ effect-rune/
 | M2 | Real apps (library) | Registrations (leaf, container, typed events, schema fixture test), `textField` with revisioned controlled values, `scroll`, full `style`, Kit tokens, error cards, focus/scroll requests, `examples/presets` and `examples/form`. Headless tests for scoped lifetimes (acquire/release order, async finalizers) and failure isolation. |
 | M3 | Async, lists, motion (library) | Host functions with off-thread completion, `virtualList` (+ benchmark to decide windowing), Kit `list`, transitions, `matched`, commit motion, `Live` bindings, `examples/feed`. Bytecode precompile if startup > 50 ms. **The macOS library is complete here.** |
 | M4 | Runner (macOS) | `effect-rune run/bundle/init` CLI, esbuild bundling with source maps, `--watch` reload (keeping Model state through `@effect/ui`'s `hot` hook where it applies), window options from `package.json`, `Registry::kit()`, standard services (HTTP, preferences, files, shell), custom runners via `Runner`, `@just-be/effect-rune-darwin-*` packages from CI, `examples/todo-ts`. Done when `npm i @just-be/effect-rune && npx effect-rune run app.ts` opens the todo app on a clean Mac. |
-| M5 | Web | `effect-rune-web` (worker transport, `LiveSet`), worker detection in `RuneApp.run`, browser-backed services, `effect-rune build --web`, `@just-be/effect-rune-web`, library apps through Rune's `web-build.sh`. Done when `todo-ts` and `examples/form` pass a headless Chromium test (Playwright, `canvas[data-rune-canvas]`, as Rune's own web smoke test does). |
-| M6 | Windows, Linux | CI on both; runner packages for `linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`. |
-| M7 | iOS | Library on `aarch64-apple-ios` (compile verified), Rune's iOS shell, counter on a simulator. No runner on iOS. |
-| M8 | App packaging | `effect-rune package`: signed, notarized `.app`; MSI; AppImage (section 6.3). Done when `todo-ts` installs and runs from each on a clean machine. |
+| M5 | Windows, Linux | CI on both; runner packages for `linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`. Done when `todo-ts` runs from `npx effect-rune run` on each. |
+| M6 | iOS | Library on `aarch64-apple-ios` (compile verified), Rune's iOS shell, counter on a simulator. No runner on iOS (apps there are built in Xcode anyway). |
+| M7 | App packaging | `effect-rune package`: signed, notarized `.app`; MSI; AppImage (section 6.3). Done when `todo-ts` installs and runs from each on a clean machine. |
 
 ### Risks
 
@@ -724,17 +653,12 @@ effect-rune/
    keep APIs stable for a JS bridge. Mitigation: pin a rev, keep all Rune calls in `effect-rune`'s
    builder module, talk to upstream early.
 3. **The async boundary.** With JS off the UI thread, every reply is a message: controlled inputs
-   need the revision scheme (4.3) to be right, and on iOS and web, where `hold_frame` does nothing,
+   need the revision scheme (4.3) to be right, and on iOS, where `hold_frame` does nothing,
    a reply may land one frame after the press. Rune's local press feedback hides most of it, but a
    UI that changes structure on press can show one frame of the old state there.
-4. **Rune's web target is experimental.** It is single-threaded wasm on the main thread, WebGPU-first
-   (WebGL2 opt-in), with real-device Safari keyboard input unverified and no overlays or extra
-   windows. We inherit all of that, plus our own costs there: `Live` values go through messages,
-   and replies always land a frame late. Mitigation: web after the runner (M5), Playwright tests in
-   CI from the start of M5, keep web-only code in `effect-rune-web`.
-5. **The runner is a public surface we must keep stable and ship.** Its standard services, CLI
+4. **The runner is a public surface we must keep stable and ship.** Its standard services, CLI
    flags, `package.json` options and protocol version become a contract with TS-only apps, and
-   every release needs prebuilt binaries for five platforms plus wasm. Version skew between the npm
+   every release needs prebuilt binaries for five platform targets. Version skew between the npm
    adapter and a binary is caught by the `Hello` handshake and the exact-version check, but only at
    runtime. Binary size is unknown until M4 (Rune + Kit + themes + QuickJS; Rune does not publish a
    size); Linux binaries need the system's Vulkan/GL and Wayland or X11 libraries. Mitigation:
@@ -749,15 +673,16 @@ Rune's builder changes ourselves.
 
 ### Decided
 
-- **Ships three ways**: library, no-Rust runner, web target (sections 6 and 7).
-- **JS runtime**: rquickjs on native, a Web Worker on the web (section 2).
+- **Ships two ways, native only**: library and prebuilt no-Rust runner (section 6), on Rune's
+  native platforms. No web target: `@effect/ui` already renders to the DOM.
+- **JS runtime**: rquickjs (section 2).
 - **npm**: the `@just-be` scope. `@just-be/effect-rune` (CLI command `effect-rune`),
-  `@just-be/effect-rune-<os>-<arch>` for runner binaries, `@just-be/effect-rune-web` for the wasm.
+  `@just-be/effect-rune-<os>-<arch>` for runner binaries.
 - **Style props**: our own name table, matching rune-luau's names; no upstream request for now (4.4).
 - **First Kit controls**: button, text field, toggle, slider, list (4.2).
 - **First standard services**: HTTP, preferences, files, shell (clipboard, open URL,
   notifications) (6.2).
-- **App packaging**: after M6, as M8 (6.3).
+- **App packaging**: after the desktop platforms, as M7 (6.3).
 - **`spikes/`**: stays in the repo as the record of the runtime checks.
 
 No open questions remain for this draft.
