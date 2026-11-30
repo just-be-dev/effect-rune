@@ -1,0 +1,99 @@
+/**
+ * `@just-be/effect-rune`: render `@effect/ui` components natively with Rune.
+ *
+ * ```ts
+ * import { component, RuneApp } from "@just-be/effect-rune"
+ * const Counter = component({ ... }).make({ ... })
+ * RuneApp.run(Counter, {})
+ * ```
+ */
+import type * as Component from "@effect/ui/Component"
+import * as Renderer from "@effect/ui/Renderer"
+import * as Cause from "effect/Cause"
+import * as Effect from "effect/Effect"
+import * as Fiber from "effect/Fiber"
+import type * as Scope from "effect/Scope"
+import { type Adapter, makeAdapter, type Transport } from "./adapter.ts"
+import type { Commit, Event, Hello } from "./protocol/index.ts"
+import type { Elements } from "./vocabulary.ts"
+
+export { ADAPTER_VERSION, type Adapter, makeAdapter, PROTOCOL_VERSION, RuneNode, type Transport } from "./adapter.ts"
+export type * from "./protocol/index.ts"
+export { component, type Control, type Elements, type Kit, Layout, Leaf, vocabulary } from "./vocabulary.ts"
+
+/** A root component: no requirements beyond what `RuneApp` provides. */
+export type Root<Props> = Component.Members<
+  string,
+  Props,
+  any,
+  any,
+  any,
+  Renderer.Renderer | Scope.Scope,
+  Elements,
+  any
+>
+
+/**
+ * Mounts `root` into `adapter`'s surface for the current scope: sends the `Hello`, renders, and
+ * commits once per flush. A root that fails shows its cause as text instead.
+ */
+export const mount = <Props>(adapter: Adapter, root: Root<Props>, props: NoInfer<Props>) =>
+  Effect.suspend(() => {
+    adapter.hello()
+    return Renderer.mount(root, props, adapter.root, {
+      fallback: (failure, h) =>
+        h.text.style({ color: "#e5484d" }).children(
+          `${root.definition.name} failed\n${Cause.pretty(failure.cause)}`
+        )
+    })
+  }).pipe(Effect.provideService(Renderer.Renderer, { host: adapter.host }))
+
+/** The globals `effect-rune-js`'s prelude installs. */
+export interface NativeBridge {
+  readonly native: true
+  hello(hello: Hello): void
+  commit(commit: Commit): void
+  dispatch: ((event: Event) => void) | undefined
+  close: (() => Promise<void>) | undefined
+}
+
+declare global {
+  var __rune: NativeBridge | undefined
+}
+
+export const RuneApp = {
+  /**
+   * Runs `root` in the native surface until the window closes. Rust calls `__rune.close()` on
+   * shutdown, which interrupts the app and waits for its finalizers. Returns that same close.
+   */
+  run<Props>(root: Root<Props>, props: NoInfer<Props>): () => Promise<void> {
+    const bridge = globalThis.__rune
+    if (bridge?.native !== true) {
+      throw new Error("@just-be/effect-rune: RuneApp.run needs the effect-rune-js runtime")
+    }
+    return RuneApp.runWith({ hello: h => bridge.hello(h), commit: c => bridge.commit(c) }, root, props, bridge)
+  },
+
+  /** `run` against any transport; `events` gets `dispatch` and `close` set. For tests. */
+  runWith<Props>(
+    transport: Transport,
+    root: Root<Props>,
+    props: NoInfer<Props>,
+    events: Pick<NativeBridge, "dispatch" | "close">
+  ): () => Promise<void> {
+    const adapter = makeAdapter(transport, {
+      onStrayEvent: e => console.debug(`effect-rune: dropped '${e.name}' for node ${e.node}`)
+    })
+    const fiber = Effect.runFork(Effect.scoped(Effect.andThen(mount(adapter, root, props), Effect.never)))
+    fiber.addObserver(exit => {
+      if (exit._tag === "Failure" && !Cause.hasInterruptsOnly(exit.cause)) {
+        console.error(Cause.pretty(exit.cause))
+      }
+    })
+    let closing: Promise<void> | undefined
+    const close = () => closing ??= Effect.runPromise(Fiber.interrupt(fiber)).then(() => undefined)
+    events.dispatch = e => adapter.dispatch(e)
+    events.close = close
+    return close
+  }
+}

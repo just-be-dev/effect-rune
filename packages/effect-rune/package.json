@@ -6,15 +6,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./runtime": "./src/runtime.ts",
     "./protocol": "./src/protocol/index.ts"
   },
   "scripts": {
     "check": "tsc --noEmit -p .",
     "test": "bun test"
-  },
-  "dependencies": {
-    "text-encoding-utf-8": "1.0.2"
   },
   "peerDependencies": {
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750",
