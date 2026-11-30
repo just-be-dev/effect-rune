@@ -1,0 +1,15 @@
+[package]
+name = "quickjs-effect"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rquickjs = { version = "0.15", features = ["loader", "bindgen"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+[workspace]

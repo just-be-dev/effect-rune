@@ -1,0 +1,15 @@
+[package]
+name = "boa-effect"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+boa_engine = "0.22"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+[workspace]
