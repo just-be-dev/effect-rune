@@ -640,6 +640,31 @@ effect-rune/
 | M6 | iOS | Library on `aarch64-apple-ios` (compile verified), Rune's iOS shell, counter on a simulator. No runner on iOS (apps there are built in Xcode anyway). |
 | M7 | App packaging | `effect-rune package`: signed, notarized `.app`; MSI; AppImage (section 6.3). Done when `todo-ts` installs and runs from each on a clean machine. |
 
+### M1 as built (changes to the plan above)
+
+- **Kit registrations live in `effect-rune`** (`effect_rune::kit`, `Registry::kit()`), not a
+  separate `effect-rune-kit` crate. Three controls did not justify a crate; split it out when the
+  M2 controls grow it (or when the runner needs Kit without the rest).
+- **`effect-rune-build` runs `bun build`** (`--target=browser --format=iife
+  --conditions=production --minify`), the command the spikes used. The `effect-rune bundle` CLI
+  (esbuild, source maps) is M4; the helper's signature (`bundle(entry, env_var)`) stays and it
+  switches to the CLI then.
+- **Registered nodes are not memoized.** A Kit slider keys its own root (`{key}-field`), and
+  `memo` replaces a subtree root's key with the memo id, which broke the slider's keys. So
+  `EffectView` memoizes layout and text nodes only; a registration builds whenever its parent
+  does, and gets the node's key on its root when it set none. Registrations are leaves or thin
+  wrappers, so this costs little; revisit with a per-registration memo flag in M2 if a heavy one
+  shows up.
+- **`EffectRuntime::start(script, options, sink)`** sits beside `spawn(script, handle, lens)`:
+  the same thread with any transport. A headless `Runtime` has no `AppHandle` loop, so the
+  headless tests (`examples/counter/tests/headless.rs`) use it with a channel and apply the
+  messages with `Runtime::update`, as `AppHandle::update` would.
+- **Teardown**: the example takes its `EffectRuntime` out of the state in `App::on_quit` and
+  shuts it down there (closes the adapter's scope, waits up to `shutdown_timeout` for async
+  finalizers). ⌘Q exits 0 after it.
+- **Rune's `--snap`/`--script`/`--tree` need its tooling**, which is on in debug builds only
+  (or with Rune's `tooling` feature). A release binary given `--snap` opens a window instead.
+
 ### Risks
 
 1. **`@effect/ui` is pre-release and moving.** It ships only as `pkg.pr.new` builds; the one we
