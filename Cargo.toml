@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/effect-rune"]
+members = ["crates/*", "examples/counter"]
 exclude = ["spikes"]
 
 [workspace.package]
@@ -14,13 +14,12 @@ rust-version = "1.99"
 effect-rune = { path = "crates/effect-rune" }
 effect-rune-build = { path = "crates/effect-rune-build" }
 effect-rune-js = { path = "crates/effect-rune-js" }
-effect-rune-kit = { path = "crates/effect-rune-kit" }
 
 # Rune is git-only (its crates are 0.0.1 and unpublished). Pin one rev for every Rune crate.
 rune = { git = "https://github.com/anomalyco/rune", rev = "45e2375524e64ba4b45ea3f1800056c8a6774f91" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "45e2375524e64ba4b45ea3f1800056c8a6774f91", default-features = false }
 
-rquickjs = { version = "0.15", default-features = false, features = ["std", "futures", "bindgen"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std", "bindgen"] }
 rquickjs-serde = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

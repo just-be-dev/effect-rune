@@ -1,0 +1,575 @@
+//! [`EffectRuntime`]: runs an `@effect/ui` bundle in QuickJS on its own `effect-js` thread and
+//! feeds the [`EffectView`] in a Rune app's state (docs/DESIGN.md sections 2 and 3.4).
+//!
+//! The thread owns the QuickJS runtime (it is `!Send`) and runs one loop: settle microtasks and
+//! due timers, post what the adapter committed, then block on the inbox until the next timer or
+//! input event. The UI thread never runs JS.
+
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use effect_rune::{Commit, EffectView, Event, EventSender, Hello, Outbound};
+use rquickjs::{
+    CaughtError, Context, Ctx, Exception, Function, Object, Promise, Runtime, Value,
+    context::EvalOptions, promise::PromiseState,
+};
+use rune::AppHandle;
+
+const PRELUDE: &str = include_str!("prelude.js");
+
+/// The bundle to run: one IIFE, as `effect-rune bundle` writes it.
+#[derive(Clone)]
+pub struct Script {
+    name: String,
+    source: Source,
+}
+
+#[derive(Clone)]
+enum Source {
+    Bytes(Cow<'static, [u8]>),
+    File(PathBuf),
+}
+
+impl Script {
+    /// A bundle compiled into the binary (`include_bytes!` of `effect-rune-build`'s output).
+    pub fn bytes(name: impl Into<String>, source: impl Into<Cow<'static, [u8]>>) -> Self {
+        Script {
+            name: name.into(),
+            source: Source::Bytes(source.into()),
+        }
+    }
+
+    /// A bundle read from disk when the thread starts.
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        Script {
+            name: path.display().to_string(),
+            source: Source::File(path),
+        }
+    }
+
+    fn load(&self) -> Result<Vec<u8>, String> {
+        match &self.source {
+            Source::Bytes(b) => Ok(b.to_vec()),
+            Source::File(p) => std::fs::read(p).map_err(|e| format!("reading {}: {e}", p.display())),
+        }
+    }
+}
+
+/// Severity of a `console` call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    fn parse(s: &str) -> Level {
+        match s {
+            "debug" => Level::Debug,
+            "warn" => Level::Warn,
+            "error" => Level::Error,
+            _ => Level::Info,
+        }
+    }
+}
+
+/// Where `console.*` goes.
+pub type LogSink = Arc<dyn Fn(Level, &str) + Send + Sync>;
+
+/// Limits and hooks for one runtime.
+#[derive(Clone)]
+pub struct Options {
+    /// QuickJS heap limit (`Runtime::set_memory_limit`).
+    pub memory_limit: usize,
+    /// How long one event dispatch or timer callback, with the microtasks it queues, may run
+    /// before it is interrupted. The view keeps its last good commit.
+    pub time_limit: Duration,
+    /// The same budget for evaluating the bundle and its first mount.
+    pub startup_limit: Duration,
+    /// How long teardown waits for the app's async finalizers.
+    pub shutdown_timeout: Duration,
+    /// `console.*`; stderr by default.
+    pub log: LogSink,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            memory_limit: 64 << 20,
+            time_limit: Duration::from_millis(250),
+            startup_limit: Duration::from_secs(10),
+            shutdown_timeout: Duration::from_secs(2),
+            log: Arc::new(|level, msg| {
+                let tag = match level {
+                    Level::Debug => "debug",
+                    Level::Info => "info",
+                    Level::Warn => "warn",
+                    Level::Error => "error",
+                };
+                eprintln!("[js {tag}] {msg}");
+            }),
+        }
+    }
+}
+
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("memory_limit", &self.memory_limit)
+            .field("time_limit", &self.time_limit)
+            .field("startup_limit", &self.startup_limit)
+            .field("shutdown_timeout", &self.shutdown_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+enum In {
+    Event(Event),
+    Shutdown,
+}
+
+/// The `effect-js` thread. Dropping it shuts the script down: the adapter's scope closes (with
+/// async finalizers, up to [`Options::shutdown_timeout`]) and the thread exits.
+pub struct EffectRuntime {
+    inbox: mpsc::Sender<In>,
+    events: EventSender,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl EffectRuntime {
+    /// Starts `script` for the `EffectView` that `lens` finds in the app's state. Its first
+    /// `update` connects the view's events; every commit is applied in an `update`.
+    pub fn spawn<S: 'static>(
+        script: Script,
+        handle: AppHandle<S>,
+        lens: fn(&mut S) -> &mut EffectView<S>,
+    ) -> Self {
+        Self::spawn_with_options(script, Options::default(), handle, lens)
+    }
+
+    /// [`spawn`](Self::spawn) with limits and a log sink.
+    pub fn spawn_with_options<S: 'static>(
+        script: Script,
+        options: Options,
+        handle: AppHandle<S>,
+        lens: fn(&mut S) -> &mut EffectView<S>,
+    ) -> Self {
+        let h = handle.clone();
+        let runtime = Self::start(script, options, move |msg| {
+            h.update(move |s, tx| lens(s).receive(msg, tx));
+        });
+        let events = runtime.events();
+        handle.update(move |s, _| lens(s).connect(events));
+        runtime
+    }
+
+    /// Starts `script` and hands everything it sends to `sink`, on the `effect-js` thread. For a
+    /// transport other than `AppHandle` (a headless test, another window system).
+    pub fn start(
+        script: Script,
+        options: Options,
+        sink: impl FnMut(Outbound) + Send + 'static,
+    ) -> Self {
+        let (inbox, rx) = mpsc::channel();
+        let tx = inbox.clone();
+        let events = EventSender::new(move |e| {
+            // A closed inbox means the script is gone; the event has nowhere to go.
+            let _ = tx.send(In::Event(e));
+        });
+        let thread = std::thread::Builder::new()
+            .name("effect-js".into())
+            .stack_size(STACK)
+            .spawn(move || js_thread(script, options, rx, sink))
+            .expect("spawn the effect-js thread");
+        EffectRuntime {
+            inbox,
+            events,
+            thread: Some(thread),
+        }
+    }
+
+    /// Where input events go; `EffectView::connect` takes it.
+    pub fn events(&self) -> EventSender {
+        self.events.clone()
+    }
+
+    /// Closes the script's scope, waits for its finalizers and joins the thread.
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        let _ = self.inbox.send(In::Shutdown);
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            eprintln!("effect-rune: the effect-js thread panicked");
+        }
+    }
+}
+
+impl Drop for EffectRuntime {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+const STACK: usize = 8 << 20;
+
+/// The `effect-js` thread's state, all of it `!Send` and living on that thread.
+struct Js<F> {
+    rt: Runtime,
+    ctx: Context,
+    start: Instant,
+    deadline: Rc<Cell<Option<Instant>>>,
+    out: Rc<RefCell<Vec<Outbound>>>,
+    options: Options,
+    sink: F,
+    last_seq: u64,
+}
+
+fn js_thread(
+    script: Script,
+    options: Options,
+    rx: mpsc::Receiver<In>,
+    sink: impl FnMut(Outbound) + Send + 'static,
+) {
+    // `new` reports its own failure through the sink.
+    let Ok(mut js) = Js::new(options, sink) else {
+        while let Ok(In::Event(_)) = rx.recv() {}
+        return;
+    };
+    if !js.boot(&script) {
+        // Keep the thread until shutdown so events sent meanwhile are dropped quietly.
+        while let Ok(In::Event(_)) = rx.recv() {}
+        return;
+    }
+    loop {
+        let next = js.settle();
+        js.flush(None);
+        let msg = match next {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(m) => m,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => In::Shutdown,
+            },
+            None => rx.recv().unwrap_or(In::Shutdown),
+        };
+        match msg {
+            In::Event(e) => {
+                let id = e.id;
+                js.dispatch(e);
+                js.settle();
+                js.flush(Some(id));
+            }
+            In::Shutdown => {
+                js.close();
+                return;
+            }
+        }
+    }
+}
+
+impl<F: FnMut(Outbound)> Js<F> {
+    fn new(options: Options, mut sink: F) -> Result<Self, ()> {
+        let built = (|| -> rquickjs::Result<(Runtime, Context)> {
+            let rt = Runtime::new()?;
+            rt.set_memory_limit(options.memory_limit);
+            rt.set_max_stack_size(STACK - (1 << 20));
+            let ctx = Context::full(&rt)?;
+            Ok((rt, ctx))
+        })();
+        let (rt, ctx) = match built {
+            Ok(v) => v,
+            Err(e) => {
+                sink(Outbound::Failed(format!("starting QuickJS: {e}")));
+                return Err(());
+            }
+        };
+        let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
+        let d = deadline.clone();
+        rt.set_interrupt_handler(Some(Box::new(move || {
+            d.get().is_some_and(|at| Instant::now() > at)
+        })));
+        Ok(Js {
+            rt,
+            ctx,
+            start: Instant::now(),
+            deadline,
+            out: Rc::default(),
+            options,
+            sink,
+            last_seq: 0,
+        })
+    }
+
+    fn now_ms(&self) -> f64 {
+        self.start.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Installs the host functions and the prelude, then runs the bundle. False when it threw.
+    fn boot(&mut self, script: &Script) -> bool {
+        let source = match script.load() {
+            Ok(s) => s,
+            Err(e) => {
+                (self.sink)(Outbound::Failed(e));
+                return false;
+            }
+        };
+        let start = self.start;
+        let log = self.options.log.clone();
+        let out = self.out.clone();
+        self.arm(self.options.startup_limit);
+        let result = self.ctx.with(|ctx| -> Result<(), String> {
+            let host = || -> rquickjs::Result<()> {
+                let g = ctx.globals();
+                g.set(
+                    "__log",
+                    Function::new(ctx.clone(), move |level: String, msg: String| {
+                        log(Level::parse(&level), &msg)
+                    })?,
+                )?;
+                g.set(
+                    "__now",
+                    Function::new(ctx.clone(), move || start.elapsed().as_secs_f64() * 1000.0)?,
+                )?;
+                let bridge = Object::new(ctx.clone())?;
+                let o = out.clone();
+                bridge.set(
+                    "hello",
+                    Function::new(ctx.clone(), move |ctx: Ctx<'_>, v: Value<'_>| {
+                        let h: Hello = decode(&ctx, v, "Hello")?;
+                        o.borrow_mut().push(Outbound::Hello(h));
+                        Ok::<_, rquickjs::Error>(())
+                    })?,
+                )?;
+                let o = out.clone();
+                bridge.set(
+                    "commit",
+                    Function::new(ctx.clone(), move |ctx: Ctx<'_>, v: Value<'_>| {
+                        let c: Commit = decode(&ctx, v, "Commit")?;
+                        o.borrow_mut().push(Outbound::Commit(c));
+                        Ok::<_, rquickjs::Error>(())
+                    })?,
+                )?;
+                g.set("__rune_host", bridge)?;
+                ctx.eval::<(), _>(PRELUDE)
+            };
+            host().map_err(|e| caught(&ctx, e))?;
+            let mut opts = EvalOptions::default();
+            opts.global = true;
+            opts.strict = false;
+            opts.filename = Some(script.name.clone());
+            ctx.eval_with_options::<(), _>(source, opts)
+                .map_err(|e| caught(&ctx, e))
+        });
+        if let Err(e) = result {
+            self.disarm();
+            (self.sink)(Outbound::Failed(e));
+            return false;
+        }
+        // The first mount runs in the microtasks and timers the bundle queued.
+        self.settle_with(self.options.startup_limit);
+        self.disarm();
+        true
+    }
+
+    fn arm(&self, budget: Duration) {
+        self.deadline.set(Some(Instant::now() + budget));
+    }
+
+    fn disarm(&self) {
+        self.deadline.set(None);
+    }
+
+    /// Runs microtasks and due timers until neither is left; returns the next timer deadline.
+    fn settle(&mut self) -> Option<Instant> {
+        self.settle_with(self.options.time_limit)
+    }
+
+    fn settle_with(&mut self, budget: Duration) -> Option<Instant> {
+        loop {
+            self.arm(budget);
+            self.drain_jobs();
+            let now = self.now_ms();
+            let next: f64 = self.ctx.with(|ctx| {
+                let run = || -> rquickjs::Result<f64> {
+                    let rune: Object = ctx.globals().get("__rune")?;
+                    let run: Function = rune.get("runTimers")?;
+                    run.call((now,))
+                };
+                run().unwrap_or_else(|e| {
+                    let msg = caught(&ctx, e);
+                    (self.options.log)(Level::Error, &format!("timer: {msg}"));
+                    -1.0
+                })
+            });
+            self.drain_jobs();
+            self.disarm();
+            if self.rt.is_job_pending() || (next >= 0.0 && next <= self.now_ms()) {
+                continue;
+            }
+            return (next >= 0.0).then(|| {
+                self.start + Duration::from_secs_f64(next.max(0.0) / 1000.0)
+            });
+        }
+    }
+
+    fn drain_jobs(&mut self) {
+        loop {
+            let res = self.ctx.with(|ctx| match ctx.drain_jobs() {
+                Ok(()) => None,
+                Err(err) => Some(match err.into_value(&ctx) {
+                    Ok(v) => show(&ctx, v),
+                    Err(e) => e.to_string(),
+                }),
+            });
+            match res {
+                None => return,
+                Some(msg) => (self.options.log)(Level::Error, &format!("uncaught in a job: {msg}")),
+            }
+        }
+    }
+
+    /// Calls the adapter's `__rune.dispatch(event)`.
+    fn dispatch(&mut self, e: Event) {
+        self.arm(self.options.time_limit);
+        let log = self.options.log.clone();
+        self.ctx.with(|ctx| {
+            let call = || -> rquickjs::Result<()> {
+                let rune: Object = ctx.globals().get("__rune")?;
+                let Some(dispatch) = rune.get::<_, Option<Function>>("dispatch")? else {
+                    return Ok(());
+                };
+                let ev = rquickjs_serde::to_value(ctx.clone(), &e)
+                    .map_err(|err| Exception::throw_type(&ctx, &err.to_string()))?;
+                dispatch.call::<_, ()>((ev,))
+            };
+            if let Err(err) = call() {
+                log(Level::Error, &format!("dispatching {}: {}", e.name, caught(&ctx, err)));
+            }
+        });
+        self.disarm();
+    }
+
+    /// Posts what the adapter sent since the last flush. After an input event, a turn that
+    /// committed nothing still answers it with an empty commit so the held frame is released.
+    fn flush(&mut self, replying_to: Option<u32>) {
+        let out = std::mem::take(&mut *self.out.borrow_mut());
+        let mut answered = false;
+        for msg in out {
+            if let Outbound::Commit(c) = &msg {
+                self.last_seq = c.seq;
+                answered = true;
+            }
+            (self.sink)(msg);
+        }
+        if let (Some(id), false) = (replying_to, answered) {
+            (self.sink)(Outbound::Commit(Commit {
+                seq: self.last_seq,
+                replies_to: Some(id),
+                ..Commit::default()
+            }));
+        }
+    }
+
+    /// Runs the adapter's `__rune.close()` and waits for the promise it returns.
+    fn close(&mut self) {
+        self.arm(self.options.shutdown_timeout);
+        let pending = self.ctx.with(|ctx| {
+            let call = || -> rquickjs::Result<bool> {
+                let rune: Object = ctx.globals().get("__rune")?;
+                let Some(close) = rune.get::<_, Option<Function>>("close")? else {
+                    return Ok(false);
+                };
+                let v: Value = close.call(())?;
+                if let Some(p) = v.into_promise() {
+                    ctx.globals().set("__rune_closing", p)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            };
+            call().unwrap_or_else(|e| {
+                (self.options.log)(Level::Error, &format!("closing: {}", caught(&ctx, e)));
+                false
+            })
+        });
+        self.disarm();
+        if !pending {
+            self.settle();
+            return;
+        }
+        let until = Instant::now() + self.options.shutdown_timeout;
+        loop {
+            let next = self.settle();
+            let state = self.ctx.with(|ctx| {
+                ctx.globals()
+                    .get::<_, Promise>("__rune_closing")
+                    .map(|p| p.state())
+                    .unwrap_or(PromiseState::Resolved)
+            });
+            if state != PromiseState::Pending {
+                return;
+            }
+            let now = Instant::now();
+            if now >= until {
+                (self.options.log)(Level::Warn, "teardown timed out; finalizers still running");
+                return;
+            }
+            // Only timers can move a pending promise along now.
+            match next {
+                Some(at) => std::thread::sleep(at.min(until).saturating_duration_since(now)),
+                None => {
+                    (self.options.log)(Level::Warn, "teardown is waiting on nothing; giving up");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(
+    ctx: &Ctx<'_>,
+    v: Value<'_>,
+    what: &str,
+) -> rquickjs::Result<T> {
+    rquickjs_serde::from_value(v)
+        .map_err(|e| Exception::throw_type(ctx, &format!("effect-rune: bad {what}: {e}")))
+}
+
+/// The message and stack of what `err` threw.
+fn caught<'js>(ctx: &Ctx<'js>, err: rquickjs::Error) -> String {
+    match CaughtError::from_error(ctx, err) {
+        CaughtError::Exception(e) => caught_exception(&e),
+        CaughtError::Value(v) => show(ctx, v),
+        CaughtError::Error(e) => e.to_string(),
+    }
+}
+
+fn show<'js>(ctx: &Ctx<'js>, v: Value<'js>) -> String {
+    if let Some(e) = v.as_object().and_then(|o| Exception::from_object(o.clone())) {
+        return caught_exception(&e);
+    }
+    ctx.json_stringify(v)
+        .ok()
+        .flatten()
+        .and_then(|s| s.to_string().ok())
+        .unwrap_or_else(|| "<unprintable>".into())
+}
+
+fn caught_exception(e: &Exception<'_>) -> String {
+    let msg = e.message().unwrap_or_default();
+    match e.stack() {
+        Some(stack) if !stack.is_empty() => format!("{msg}\n{stack}"),
+        _ => msg,
+    }
+}

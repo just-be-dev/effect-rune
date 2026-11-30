@@ -1,0 +1,21 @@
+[package]
+name = "effect-rune-js"
+description = "EffectRuntime: runs an @effect/ui bundle in QuickJS on its own thread and feeds an EffectView."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+effect-rune.workspace = true
+rune.workspace = true
+rquickjs.workspace = true
+rquickjs-serde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rune-kit.workspace = true
+
+[lints]
+workspace = true
