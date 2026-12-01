@@ -22,10 +22,18 @@ patches Rune itself uses); expect about 5 minutes. Nothing else is needed: no `.
 ```sh
 cargo fmt --all --check
 cargo clippy --all-targets
-cargo test                 # Rust unit tests, EffectView apply/view, headless counter tests
+cargo test                 # Rust unit tests, EffectView apply/view, every example's headless tests
 bun run test               # TS adapter tests (packages/effect-rune) + `cargo test -p counter`
 bun run check              # tsc --noEmit for every TS workspace
 ```
+
+CI (`.github/workflows/ci.yml`, macOS) runs the same, with `cargo clippy -- -D warnings` and a
+check that the generated protocol TS is committed.
+
+Headless tests drive a real bundle on the `effect-js` thread against a headless Rune runtime
+through `effect_rune_js::testing::Harness` (dev-dependency with `features = ["testing"]`). The
+lifetime and failure-isolation fixtures are `examples/presets/fixtures/*.ts`, bundled by that
+example's `build.rs`.
 
 Prefix with `mise exec --` if the pinned tools are not on your `PATH`.
 
@@ -35,17 +43,21 @@ The wire types are defined once in `crates/effect-rune/src/protocol.rs` (serde +
 files in `packages/effect-rune/src/protocol/` are generated; after changing the Rust types run
 `cargo test -p effect-rune` (ts-rs exports on test) and commit the regenerated files.
 
-## The counter demo
+## The demos
 
 ```sh
-cargo run -p counter --release      # opens the window
+cargo run -p counter --release      # M1: buttons, toggle, slider, a timer
+cargo run -p presets --release      # M2: app registrations, Kit token styles, scoped child
+cargo run -p form --release         # M2: controlled text fields, validation, focus/scroll
 ```
 
-`examples/counter/app.ts` is the `@effect/ui` app, `main.ts` calls `RuneApp.run`, and
-`src/lib.rs` is the Rust host (`EffectView` + `EffectRuntime`). Rune's headless tooling works on
+Each example has the same shape: `app.ts` is the `@effect/ui` app, `main.ts` calls
+`RuneApp.run`, and `src/lib.rs` is the Rust host (`EffectView` + `EffectRuntime`). Rune's headless tooling works on
 debug builds:
 
 ```sh
 cargo run -p counter -- --script examples/counter/snap.json --snap counter.png --at 2 --scale 2
+cargo run -p form -- --script examples/form/snap.json --snap form.png --at 2.2 --scale 2
+cargo run -p presets -- --script examples/presets/snap.json --snap presets.png --at 1.6 --scale 2
 cargo run -p counter -- --tree tree.json
 ```

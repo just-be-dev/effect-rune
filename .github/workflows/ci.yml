@@ -1,0 +1,61 @@
+---
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Rune compiles from git (rev pinned in Cargo.toml); incremental
+  # builds would only cost cache space.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Rust 1.99.1 (Rune's pin) and Bun 1.3.14 from mise.toml.
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+
+      # ~/.cargo (registry, Rune's git checkout) and target/, keyed on
+      # Cargo.lock, which holds the Rune rev: a Rune bump rebuilds it,
+      # everything else reuses the compiled Rune.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-all-crates: true
+
+      - name: bun install
+        run: bun install --frozen-lockfile
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      # Unit tests, EffectView apply/view, and every example's headless
+      # tests (the real bundle on the effect-js thread against a headless
+      # Rune runtime). Also regenerates the TS protocol types (ts-rs),
+      # checked below.
+      - name: cargo test
+        run: cargo test
+
+      - name: generated protocol types are committed
+        run: git diff --exit-code -- packages/effect-rune/src/protocol
+
+      - name: bun test (adapter)
+        run: bun run --filter @just-be/effect-rune test
+
+      - name: typecheck
+        run: bun run check

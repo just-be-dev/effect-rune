@@ -11,7 +11,13 @@ fn start() -> Harness<State> {
 #[test]
 fn the_app_registrations_render() {
     let h = start();
-    for t in ["Presets", "Preview", "Comfortable card", "Compact", "Spacious"] {
+    for t in [
+        "Presets",
+        "Preview",
+        "Comfortable card",
+        "Compact",
+        "Spacious",
+    ] {
         assert!(h.has_text(t), "no {t:?} in {:?}", h.texts());
     }
     assert!(h.rt.find("preview").is_some());
@@ -25,7 +31,9 @@ fn picking_a_preset_round_trips_its_typed_event() {
         h.text_of("preview-title") == "Spacious card"
     });
     h.press("segment0");
-    h.until("the compact preview", |h| h.text_of("preview-title") == "Compact card");
+    h.until("the compact preview", |h| {
+        h.text_of("preview-title") == "Compact card"
+    });
 }
 
 #[test]

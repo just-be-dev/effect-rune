@@ -35,6 +35,7 @@ pub fn preset_picker<S: 'static>() -> Registration<S> {
         |p: &PickerProps, emit: Emit<PickerEvent>, kit: &Kit| {
             SegmentedControl::new(&p.options, p.selected)
                 .label("Preset")
+                .fit()
                 .on_pick(move |_: &mut S, index, tx| {
                     emit.send_tx("event", PickerEvent::Selected { index }, tx)
                 })

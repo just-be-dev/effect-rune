@@ -113,5 +113,8 @@ fn valid_submits_append_to_the_log_and_scroll_it_to_the_bottom() {
     });
     let first = h.rect_of("entry-0").unwrap();
     let log = h.rect_of("log").unwrap();
-    assert!(first[1] < log[1], "the first entry scrolled out: {first:?} {log:?}");
+    assert!(
+        first[1] < log[1],
+        "the first entry scrolled out: {first:?} {log:?}"
+    );
 }

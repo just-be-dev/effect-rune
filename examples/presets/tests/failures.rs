@@ -45,7 +45,9 @@ fn a_child_defect_shows_its_fallback_and_the_root_keeps_working() {
 fn a_typed_failure_is_a_message() {
     let mut h = start();
     h.press("save");
-    h.until("the notice", |h| h.text_of("notice") == "Save failed: offline");
+    h.until("the notice", |h| {
+        h.text_of("notice") == "Save failed: offline"
+    });
 }
 
 #[test]

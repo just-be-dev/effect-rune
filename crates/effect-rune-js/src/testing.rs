@@ -40,7 +40,14 @@ impl<S: 'static> Harness<S> {
         view: fn(&S, &mut Cx<S>) -> El,
         lens: fn(&mut S) -> &mut EffectView<S>,
     ) -> Self {
-        Self::start_with(script, Options::default(), state, view, lens, (520.0, 420.0))
+        Self::start_with(
+            script,
+            Options::default(),
+            state,
+            view,
+            lens,
+            (520.0, 420.0),
+        )
     }
 
     /// [`start`](Self::start) with options and a window size. `options.log` still gets every

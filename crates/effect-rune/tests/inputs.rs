@@ -186,7 +186,8 @@ fn typing_between_replies_keeps_every_character() {
             apply(&mut rt, commit(seq, vec![field(&text, rev)]));
             seq += 1;
         }
-        assert_eq!(shown(&rt), word[..=i], "after typing {:?}", &word[..=i]);
+        let so_far = &word[..i + ch.len_utf8()];
+        assert_eq!(shown(&rt), so_far, "after typing {so_far:?}");
     }
     let revs: Vec<u32> = changes(&sent).iter().map(|c| c.1).collect();
     assert_eq!(revs, (1..=word.len() as u32).collect::<Vec<_>>());

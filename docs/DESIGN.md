@@ -665,6 +665,63 @@ effect-rune/
 - **Rune's `--snap`/`--script`/`--tree` need its tooling**, which is on in debug builds only
   (or with Rune's `tooling` feature). A release binary given `--snap` opens a window instead.
 
+### M2 as built (changes to the plan above)
+
+- **Protocol v2** (`PROTOCOL_VERSION = 2`). Section 3.2's `controlled: Option<Controlled>` is
+  not a separate field: a controlled input's value is an ordinary prop (`kit.textField`'s
+  `value`) and `NodeRecord.rev: u32` says which input revision the record answers. `Event.rev`
+  is `u32` too. `Request` is `Focus { node, ring } | Blur | ScrollIntoView { node } |
+  ScrollCenter { node } | ScrollToBottom { node }`; arbitrary `scroll_to(node, x, y)` waits
+  for an app that needs it. Rust carries requests out through `Tx` after it applies the commit
+  that carries them, so a request for a node created in the same commit finds it.
+- **Revisions (4.3) as built**: the UI thread keeps a `TextEdit` and the latest local `rev` per
+  input node (`EffectView::input`). Each edit bumps `rev`, sends `change` with it and holds the
+  frame. A record whose `rev` is older than the local one is ignored; an equal one is
+  authoritative: if its value differs (rejected or reformatted, e.g. the form's upper-cased
+  invite code), the field takes it, keeping the selection unless the caret was at the end. JS
+  bumps the node's `rev` to the event's before dispatch, so every record it sends after the
+  edit answers it. A composing (IME) field is never overwritten. Tests: 14 in
+  `crates/effect-rune/tests/inputs.rs` (bursts, replies out of order and two edits late,
+  rewrites, composition), 10 TS adapter tests, and `examples/form/tests/form.rs` through the
+  real JS thread with a slow Model (40 ms per keystroke, replies a few edits behind): the field
+  shows exactly what was typed after every key. Disabling the stale-revision check makes the
+  slow-Model and rewrite tests fail, so they do test it.
+- **Text field edits do not rebuild through commits**: `EffectView` folds a hash of every
+  input's `TextEdit` into the memo versions, so typing re-renders the field's path at once.
+- **Focus and scroll are Commands**, `RuneCommand.focus(ref, f, { ring })`, `blur`,
+  `scrollIntoView(ref, f, { block: "center" })`, `scrollToBottom`, mirroring `HtmlCommand`:
+  they run right after the render commits (`@effect/ui`'s onCommit marker), resolve the ref,
+  and report `{ found }`. `found` says the ref named a live node in JS; Rust silently skips a
+  key that is gone by the time the request lands. The adapter reaches the surface through a
+  `RuneHost` service that `RuneApp` provides.
+- **`scroll` is a style** (`scroll: "y" | "x" | "xy"`, `stickBottom`), not a tag; `onScroll`
+  events wait for M3 (virtual lists need them).
+- **Style grew Kit tokens**: `font` (Kit type roles: `ui`, `uiMedium`, `small`, `body`, `mono`,
+  …), `radius` as points or a Kit token (`xs`..`xl`, `full`), `shadow` as a Kit elevation,
+  `textAlign`, `lines`, `truncate`, `selectable`, `aspect`, `help`, plus palette color names
+  beyond the first few (`page`, `hover`, `scrim`, …).
+- **Error cards**: one Rust `error_card` renders all failures: an unknown registration or props
+  that do not decode (in place of that node only), a failed script (the whole surface), and
+  JS fallbacks through `kit.errorCard`, which `RuneApp` uses for a failed root.
+- **Kit registrations** are still in `effect-rune` (`button`, `toggle`, `slider`, `textField`,
+  `errorCard`); `kit.textField` is Kit's `Field` + `TextInput` (label, placeholder, error,
+  clear button, secure). `kit.list` moves to M3 with `virtualList`.
+- **App registrations**: Rust `Registration::leaf`/`container`/`text_input`; TS
+  `defineRuneView(name, { event })`/`defineRuneContainer`, where the optional `event` Schema
+  decodes the registration's events (an undecodable payload throws: a Rust/TS contract bug).
+  Props are typed in TS only; Rust decodes them with serde and shows an error card on mismatch.
+- **Headless test harness** is shared: `effect_rune_js::testing::Harness` behind the
+  `testing` feature (press, type, keys, focus, rects, logs, `until`). The lifetime and failure
+  fixtures live in `examples/presets/fixtures/` (bundled by its `build.rs`) until
+  `examples/gallery` exists.
+- **CI** (`.github/workflows/ci.yml`, an M0 item that was missing): macOS 15, mise for the
+  toolchains, `Swatinem/rust-cache` for `~/.cargo` and `target/` (Rune compiled from git),
+  fmt, clippy `-D warnings`, `cargo test`, a check that the generated protocol TS is committed,
+  the adapter's `bun test`, and `bun run check`.
+- **Snapshots use virtual time, JS timers wall time**: `--snap --at 2` renders after 2 s of
+  Rune's clock, but the script's timers run on the JS thread's real clock, so a ticking
+  Subscription shows fewer ticks in a snapshot than the timestamp suggests.
+
 ### Risks
 
 1. **`@effect/ui` is pre-release and moving.** It ships only as `pkg.pr.new` builds; the one we

@@ -42,7 +42,10 @@ fn resources_are_acquired_in_order_at_mount() {
     let mut h = start();
     h.until_logged("acquire 1.b");
     let t = trace(&h);
-    assert!(pos(&t, "acquire root.a") < pos(&t, "acquire root.b"), "{t:?}");
+    assert!(
+        pos(&t, "acquire root.a") < pos(&t, "acquire root.b"),
+        "{t:?}"
+    );
     assert!(pos(&t, "acquire 1.a") < pos(&t, "acquire 1.b"), "{t:?}");
     assert!(!t.iter().any(|l| l.starts_with("release")), "{t:?}");
 }
