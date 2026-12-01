@@ -1,0 +1,21 @@
+[package]
+name = "form"
+description = "effect-rune M2 demo: text fields with controlled values, validation in the Model, focus and scroll requests."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+effect-rune.workspace = true
+effect-rune-js.workspace = true
+rune.workspace = true
+
+[dev-dependencies]
+effect-rune-js = { workspace = true, features = ["testing"] }
+
+[build-dependencies]
+effect-rune-build.workspace = true
+
+[lints]
+workspace = true

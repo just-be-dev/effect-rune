@@ -157,6 +157,29 @@ impl<S: 'static> Harness<S> {
             .collect()
     }
 
+    /// Whether the element keyed `key`, or one inside it, has keyboard focus.
+    pub fn focus_within(&self, key: &str) -> bool {
+        let all = self.rt.elements();
+        let Some(el) = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        else {
+            return false;
+        };
+        let prefix = format!("{}/", el.path);
+        all.iter()
+            .any(|e| e.focused && (e.path == el.path || e.path.starts_with(&prefix)))
+    }
+
+    /// The window rect `[x, y, w, h]` of the element keyed `key`.
+    pub fn rect_of(&self, key: &str) -> Option<[f32; 4]> {
+        self.rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+    }
+
     /// Presses and releases the pointer on the element keyed `key`.
     pub fn press(&mut self, key: &str) {
         let (x, y) = self
