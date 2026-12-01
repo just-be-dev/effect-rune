@@ -11,6 +11,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { bundle, devBundle } from "./bundle.js"
 import { init } from "./init.js"
+import { hostPlatform, PLATFORMS, runnerExe } from "./platform.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const pkg = JSON.parse(fs.readFileSync(path.join(here, "..", "package.json"), "utf8"))
@@ -117,8 +118,7 @@ const windowArgs = (config, flags) => {
 }
 
 /** The runner binary's platform package, as `optionalDependencies` names it. */
-const platformPackage = () => `@just-be/effect-rune-${process.platform}-${process.arch}`
-const exe = process.platform === "win32" ? ".exe" : ""
+const platformPackage = () => `@just-be/effect-rune-${hostPlatform()}`
 
 /**
  * Which runner binary to start: `--runner`, `EFFECT_RUNE_RUNNER`, `"effectRune.runner"` (a
@@ -139,18 +139,18 @@ const findRunner = (custom, base) => {
   }
   try {
     const dir = path.dirname(require.resolve(`${platformPackage()}/package.json`))
-    return { path: path.join(dir, "bin", `effect-rune-runner${exe}`), checkVersion: true }
+    return { path: path.join(dir, "bin", runnerExe()), checkVersion: true }
   } catch {}
   // A checkout of this repo: the newest of target/{release,debug}.
   const repo = path.resolve(here, "..", "..", "..")
   const built = ["release", "debug"]
-    .map(p => path.join(repo, "target", p, `effect-rune-runner${exe}`))
+    .map(p => path.join(repo, "target", p, runnerExe()))
     .filter(p => fs.existsSync(p))
     .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)
   if (built[0] !== undefined) return { path: built[0], checkVersion: false }
   throw new Exit(
-    `no effect-rune runner for ${process.platform}-${process.arch}: ${platformPackage()} is not ` +
-      `installed. Prebuilt runners exist for darwin-arm64 and darwin-x64; elsewhere build one ` +
+    `no effect-rune runner for ${hostPlatform()}: ${platformPackage()} is not installed. ` +
+      `Prebuilt runners exist for ${PLATFORMS.map(p => p.name).join(", ")}; elsewhere build one ` +
       `(cargo build --release -p effect-rune-runner) and set EFFECT_RUNE_RUNNER to it.`
   )
 }

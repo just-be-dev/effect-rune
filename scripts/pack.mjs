@@ -4,24 +4,26 @@
 //
 //   @just-be/effect-rune                 the library, the `effect-rune` CLI, and
 //                                        optionalDependencies on the platform packages
-//   @just-be/effect-rune-<os>-<cpu>      the prebuilt `effect-rune-runner` for one platform
+//   @just-be/effect-rune-<platform>      the prebuilt `effect-rune-runner` for one platform
 //
-// usage: node scripts/pack.mjs [--runner <binary> --platform <os>-<cpu>]... [--out dist/npm]
+// usage: node scripts/pack.mjs [--runner <binary> --platform <platform>]... [--out dist/npm]
 //        node scripts/pack.mjs --library-only
 //
-// With no --runner, it packs the host's `target/release/effect-rune-runner`. It never publishes;
-// `npm publish dist/npm/*.tgz` does (the release workflow, by hand).
+// <platform> is a name from packages/effect-rune/cli/platform.js (darwin-arm64, darwin-x64,
+// linux-x64-gnu, linux-arm64-gnu, win32-x64-msvc). With no --runner, it packs this machine's
+// `target/release/effect-rune-runner[.exe]`. A runner is checked with `--version` when it can
+// run here (its platform is this machine's, or darwin-x64 under Rosetta). It never publishes;
+// `npm publish dist/npm/*.tgz` does (the release workflow, by hand). See "M5 as built".
 import { execFileSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
+import { hostPlatform, PLATFORMS } from "../packages/effect-rune/cli/platform.js"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const lib = path.join(root, "packages", "effect-rune")
 const libJson = JSON.parse(fs.readFileSync(path.join(lib, "package.json"), "utf8"))
 const version = libJson.version
-/** The platforms the release workflow builds; each is an optional dependency. */
-const PLATFORMS = ["darwin-arm64", "darwin-x64"]
 
 const argv = process.argv.slice(2)
 /** @type {Array<{ binary: string, platform: string }>} */
@@ -40,11 +42,13 @@ for (let i = 0; i < argv.length; i++) {
   else throw new Error(`unknown argument ${a}`)
 }
 if (runners.length === 0 && !libraryOnly) {
-  runners.push({ binary: path.join(root, "target", "release", "effect-rune-runner"), platform: "" })
+  const exe = process.platform === "win32" ? ".exe" : ""
+  runners.push({ binary: path.join(root, "target", "release", `effect-rune-runner${exe}`), platform: "" })
 }
+const names = PLATFORMS.map(p => p.name)
 for (const r of runners) {
-  if (r.platform === "") r.platform = `${process.platform}-${process.arch}`
-  if (!PLATFORMS.includes(r.platform)) throw new Error(`no platform package for ${r.platform} (${PLATFORMS.join(", ")})`)
+  if (r.platform === "") r.platform = hostPlatform()
+  if (!names.includes(r.platform)) throw new Error(`no platform package for ${r.platform} (${names.join(", ")})`)
   if (!fs.existsSync(r.binary)) {
     throw new Error(`no runner at ${r.binary}; build it: cargo build --release -p effect-rune-runner --features tooling`)
   }
@@ -55,7 +59,12 @@ const stage = fs.mkdtempSync(path.join(out, ".stage-"))
 
 /** `npm pack` of `dir` into `out`; returns the tarball's path. */
 const pack = (/** @type {string} */ dir) => {
-  const name = execFileSync("npm", ["pack", "--silent", "--pack-destination", out], { cwd: dir, encoding: "utf8" })
+  // npm is npm.cmd on Windows, which only a shell runs.
+  const name = execFileSync("npm", ["pack", "--silent", "--pack-destination", out], {
+    cwd: dir,
+    encoding: "utf8",
+    shell: process.platform === "win32"
+  })
     .trim()
     .split("\n")
     .at(-1)
@@ -68,23 +77,31 @@ const copy = (/** @type {string} */ from, /** @type {string} */ to) => fs.cpSync
 const made = []
 try {
   for (const r of runners) {
-    const [os, cpu] = r.platform.split("-")
+    const p = /** @type {import("../packages/effect-rune/cli/platform.js").Platform} */ (
+      PLATFORMS.find(p => p.name === r.platform)
+    )
     const dir = path.join(stage, r.platform)
     fs.mkdirSync(path.join(dir, "bin"), { recursive: true })
-    const bin = path.join(dir, "bin", "effect-rune-runner")
+    const bin = path.join(dir, "bin", `effect-rune-runner${p.exe}`)
     fs.copyFileSync(r.binary, bin)
     fs.chmodSync(bin, 0o755)
-    const v = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim()
-    if (!v.startsWith(`effect-rune-runner ${version} `)) {
-      throw new Error(`${r.binary} says ${JSON.stringify(v)}; want version ${version} (Cargo.toml and package.json agree)`)
+    // Runs here: this machine's platform, or the other macOS architecture (Rosetta).
+    if (p.name === hostPlatform() || (p.os === "darwin" && process.platform === "darwin")) {
+      const v = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim()
+      if (!v.startsWith(`effect-rune-runner ${version} `)) {
+        throw new Error(`${r.binary} says ${JSON.stringify(v)}; want version ${version} (Cargo.toml and package.json agree)`)
+      }
+    } else {
+      process.stderr.write(`pack: not running ${r.platform}'s runner here; its version is not checked\n`)
     }
     fs.writeFileSync(path.join(dir, "package.json"), `${JSON.stringify({
       name: `@just-be/effect-rune-${r.platform}`,
       version,
       description: `The prebuilt effect-rune runner for ${r.platform}.`,
       license: libJson.license,
-      os: [os],
-      cpu: [cpu],
+      os: [p.os],
+      cpu: [p.cpu],
+      ...(p.libc === undefined ? {} : { libc: [p.libc] }),
       files: ["bin"],
       preferUnplugged: true
     }, null, 2)}\n`)
@@ -100,7 +117,7 @@ try {
   fs.writeFileSync(path.join(dir, "package.json"), `${JSON.stringify({
     ...rest,
     files: ["src", "cli", "README.md"],
-    optionalDependencies: Object.fromEntries(PLATFORMS.map(p => [`@just-be/effect-rune-${p}`, version]))
+    optionalDependencies: Object.fromEntries(PLATFORMS.map(p => [`@just-be/effect-rune-${p.name}`, version]))
   }, null, 2)}\n`)
   made.push(pack(dir))
 } finally {
