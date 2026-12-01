@@ -1,0 +1,36 @@
+[package]
+name = "effect-rune-runner"
+description = "Runs a TS-only @effect/ui app: the `effect-rune-runner` binary behind `effect-rune run`, and the Runner builder for custom runners."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "effect-rune-runner"
+path = "src/main.rs"
+
+[dependencies]
+effect-rune.workspace = true
+effect-rune-js.workspace = true
+# Open, Save and folder dialogs for `RuneFiles`.
+rune = { workspace = true, features = ["native-file-dialog"] }
+rune-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+# Blocking HTTP for the `HttpClient` service; each call already runs on its own thread.
+ureq = "3"
+
+[features]
+# Rune's `--snap`/`--tree`/`--script` in release builds (debug builds always have them).
+tooling = ["rune/tooling"]
+
+[dev-dependencies]
+effect-rune-js = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

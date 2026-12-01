@@ -1,0 +1,316 @@
+//! The runner (docs/DESIGN.md section 6.2): a prebuilt Rune host that runs a TS-only
+//! `@effect/ui` app. `effect-rune run app.ts` bundles the app and starts the
+//! `effect-rune-runner` binary on it; the binary is [`Runner::from_args`] then
+//! [`Runner::run`].
+//!
+//! A **custom runner** is the same thing with more in it: an app that needs a native view or a
+//! host function the standard runner lacks builds its own binary from this crate, and points
+//! `effect-rune run` at it (`EFFECT_RUNE_RUNNER=path` or `"runner"` in `package.json`):
+//!
+//! ```no_run
+//! use effect_rune::Registry;
+//! use effect_rune_runner::{Runner, RunnerState};
+//!
+//! fn registry() -> Registry<RunnerState> {
+//!     Registry::kit() // .with(my_native_view())
+//! }
+//!
+//! Runner::from_args()
+//!     .registry(registry)
+//!     .host_functions(|h| h.add_blocking("hostname", |(): ()| {
+//!         std::fs::read_to_string("/etc/hostname").map_err(|e| e.to_string())
+//!     }))
+//!     .run();
+//! ```
+
+pub mod config;
+pub mod services;
+
+use std::io::BufRead;
+use std::sync::{Arc, Mutex};
+
+use effect_rune::{EffectView, Registry};
+use effect_rune_js::{EffectRuntime, HostFunctions, Options, Reloader, Script};
+use rune::{App, AppHandle, AppSpec, Cx, El, WindowOptions};
+use rune_kit::Kit;
+
+pub use config::{Command, Config, Theme};
+pub use services::ServiceConfig;
+
+/// The error card's note under a view the runner has no registration for.
+const UNKNOWN_HINT: &str = "the standard runner has no native view by this name; build a custom \
+     runner with effect_rune_runner::Runner::registry (docs/DESIGN.md section 6.2)";
+
+/// The runner's app state: one Effect UI surface and its script.
+pub struct RunnerState {
+    pub fx: EffectView<RunnerState>,
+    js: Option<EffectRuntime>,
+    /// How to start the script again (`--watch` restarts).
+    launch: Option<Launch>,
+}
+
+#[derive(Clone)]
+struct Launch {
+    script: Script,
+    options: Options,
+    handle: AppHandle<RunnerState>,
+    /// The running script's reloader, for the stdin thread.
+    reloader: Arc<Mutex<Option<Reloader>>>,
+}
+
+impl RunnerState {
+    /// An empty surface building `registry`'s views, themed by `theme`, with `virtualList`
+    /// building only its visible rows.
+    pub fn new(registry: Registry<RunnerState>, theme: Theme) -> Self {
+        let fx = EffectView::new(registry, |s: &mut RunnerState| &mut s.fx)
+            .with_reader(|s: &RunnerState| &s.fx)
+            .with_unknown_hint(UNKNOWN_HINT)
+            .with_theme(match theme {
+                Theme::System => Kit::neutral,
+                Theme::Light => |_| Kit::neutral(false),
+                Theme::Dark => |_| Kit::neutral(true),
+            });
+        RunnerState {
+            fx,
+            js: None,
+            launch: None,
+        }
+    }
+
+    fn start(&mut self) {
+        let Some(l) = &self.launch else { return };
+        let js = EffectRuntime::spawn_with_options(
+            l.script.clone(),
+            l.options.clone(),
+            l.handle.clone(),
+            |s| &mut s.fx,
+        );
+        *l.reloader.lock().unwrap_or_else(|e| e.into_inner()) = Some(js.reloader());
+        self.js = Some(js);
+    }
+
+    fn stop(&mut self) {
+        if let Some(l) = &self.launch {
+            *l.reloader.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if let Some(js) = self.js.take() {
+            js.shutdown();
+        }
+    }
+
+    /// Stops the script, forgets its tree, and starts it again from the bundle on disk. The new
+    /// start is a later update, so the commits the old script queued before it stopped apply
+    /// (and are forgotten) first.
+    fn restart(&mut self) {
+        self.stop();
+        if let Some(l) = &self.launch {
+            l.handle.update(|s, _| {
+                s.fx.reset();
+                s.start();
+            });
+        }
+    }
+}
+
+/// The runner's view: the surface, filling the window.
+pub fn view(s: &RunnerState, cx: &mut Cx<RunnerState>) -> El {
+    s.fx.view(cx)
+}
+
+/// A runner: what to run, the window, and the host functions and native views it offers.
+pub struct Runner {
+    config: Config,
+    host: HostFunctions,
+    registry: fn() -> Registry<RunnerState>,
+    services: bool,
+    prefs_path: Option<std::path::PathBuf>,
+}
+
+impl Runner {
+    pub fn new(config: Config) -> Self {
+        Runner {
+            config,
+            host: HostFunctions::new(),
+            registry: Registry::kit,
+            services: true,
+            prefs_path: None,
+        }
+    }
+
+    /// The runner the process's arguments describe ([`config`] has the format). Prints the
+    /// version or usage and exits for `--version` and `--help`, and exits 2 on bad arguments.
+    pub fn from_args() -> Self {
+        match config::parse(std::env::args().skip(1)) {
+            Ok(Command::Run(c)) => Runner::new(c),
+            Ok(Command::Version) => {
+                println!("{}", config::version_line());
+                std::process::exit(0)
+            }
+            Ok(Command::Help) => {
+                println!("{}", config::USAGE);
+                std::process::exit(0)
+            }
+            Err(e) => {
+                eprintln!("effect-rune-runner: {e}\n\n{}", config::USAGE);
+                std::process::exit(2)
+            }
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Adds host functions besides the standard services.
+    pub fn host_functions(mut self, f: impl FnOnce(HostFunctions) -> HostFunctions) -> Self {
+        self.host = f(self.host);
+        self
+    }
+
+    /// The native views scripts may use; `Registry::kit` by default.
+    pub fn registry(mut self, registry: fn() -> Registry<RunnerState>) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    /// Leaves out the standard services (HTTP, preferences, files, shell).
+    pub fn without_services(mut self) -> Self {
+        self.services = false;
+        self
+    }
+
+    /// Keeps preferences in this file instead of the platform's config folder (tests).
+    pub fn prefs_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.prefs_path = Some(path.into());
+        self
+    }
+
+    /// The bundle: every part, in order.
+    pub fn script(&self) -> Script {
+        let mut parts = self.config.parts.iter().map(Script::file);
+        let first = parts.next().unwrap_or_else(|| Script::bytes("empty.js", &b""[..]));
+        parts.fold(first, Script::then)
+    }
+
+    /// The app part alone (the last one), which a hot reload evaluates again.
+    pub fn app_part(&self) -> Option<Script> {
+        (self.config.parts.len() > 1)
+            .then(|| self.config.parts.last().map(Script::file))
+            .flatten()
+    }
+
+    /// The script's options: the host functions, and `hot` under `--watch`.
+    pub fn options(&self) -> Options {
+        let host = if self.services {
+            services::install(
+                self.host.clone(),
+                &ServiceConfig {
+                    app_id: self.config.app_id.clone(),
+                    prefs_path: self.prefs_path.clone(),
+                },
+            )
+        } else {
+            self.host.clone()
+        };
+        Options {
+            host,
+            hot: self.config.watch,
+            ..Options::default()
+        }
+    }
+
+    /// A fresh state, for a headless test (`Harness::start_with(runner.script(), ..)`).
+    pub fn state(&self) -> RunnerState {
+        RunnerState::new((self.registry)(), self.config.theme)
+    }
+
+    /// The Rune app: the window, the script started at init and shut down on quit, and under
+    /// `--watch` a thread taking `reload`/`restart` lines from stdin.
+    pub fn app(self) -> App<RunnerState> {
+        let title: &'static str = Box::leak(self.config.title.clone().into_boxed_str());
+        let spec = AppSpec::new(title, self.config.size, placeholder, view);
+        let mut window = WindowOptions {
+            resizable: self.config.resizable,
+            ..WindowOptions::default()
+        };
+        window.min_size = self.config.min_size;
+        let app = App::new(spec)
+            .app_id(self.config.app_id.clone())
+            .window_options(window)
+            .args(self.config.rune_args.clone());
+        let handle = app.handle();
+        let mut options = self.options();
+        if self.services {
+            options.host = services::install_ui(options.host, handle.clone(), |s| &mut s.fx);
+        }
+        let launch = Launch {
+            script: self.script(),
+            options,
+            handle,
+            reloader: Arc::default(),
+        };
+        if self.config.watch {
+            watch(launch.clone(), self.app_part());
+        }
+        let state = self.state();
+        app.init(move || {
+            let mut s = state;
+            s.launch = Some(launch);
+            s.start();
+            s
+        })
+        // Runs the app's finalizers (its `@effect/ui` scope) before the process ends.
+        .on_quit(|s, _| s.stop())
+    }
+
+    /// Opens the window and runs until it closes.
+    pub fn run(self) {
+        self.app().run();
+    }
+}
+
+/// `AppSpec` wants an init function; `App::init` replaces it.
+fn placeholder() -> RunnerState {
+    RunnerState::new(Registry::kit(), Theme::System)
+}
+
+/// Takes `effect-rune run --watch`'s commands from stdin: `reload` swaps the app part in
+/// (restarting when it cannot), `restart` starts the script again. Each prints its outcome on
+/// stderr for the CLI to show.
+fn watch(launch: Launch, app_part: Option<Script>) {
+    let spawn = std::thread::Builder::new()
+        .name("effect-rune-watch".into())
+        .spawn(move || {
+            let restart = |why: &str| {
+                eprintln!("effect-rune: restarting ({why})");
+                launch.handle.update(|s, _| s.restart());
+            };
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { return };
+                match line.trim() {
+                    "reload" => {
+                        let reloader = launch
+                            .reloader
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match (reloader, &app_part) {
+                            (Some(r), Some(app)) => match r.hot(app.clone()) {
+                                Ok(true) => eprintln!("effect-rune: hot swapped, Models kept"),
+                                Ok(false) => restart("the change cannot hot swap"),
+                                Err(e) => restart(&format!("the reload failed: {e}")),
+                            },
+                            (None, _) => restart("the script is not running"),
+                            (_, None) => restart("the bundle has no separate app part"),
+                        }
+                    }
+                    "restart" => restart("asked"),
+                    "" => {}
+                    other => eprintln!("effect-rune-runner: unknown command {other:?}"),
+                }
+            }
+        });
+    if let Err(e) = spawn {
+        eprintln!("effect-rune-runner: no watch thread: {e}");
+    }
+}

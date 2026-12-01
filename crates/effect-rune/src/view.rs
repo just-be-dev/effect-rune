@@ -61,6 +61,8 @@ pub struct EffectView<S> {
     reader: Option<fn(&S) -> &EffectView<S>>,
     theme: fn(bool) -> Kit,
     surface: u32,
+    /// Shown under an unknown registration's name in its error card.
+    unknown_hint: Option<&'static str>,
     status: Status,
     /// Bumped on every apply; node versions are stamps of it.
     stamp: u64,
@@ -84,6 +86,7 @@ impl<S: 'static> EffectView<S> {
             reader: None,
             theme: Kit::neutral,
             surface: 0,
+            unknown_hint: None,
             status: Status::Waiting,
             stamp: 0,
             last_seq: 0,
@@ -110,6 +113,28 @@ impl<S: 'static> EffectView<S> {
     pub fn with_surface(mut self, surface: u32) -> Self {
         self.surface = surface;
         self
+    }
+
+    /// Adds `hint` to the error card of a registration this view does not know (the runner
+    /// says the view needs a custom runner).
+    pub fn with_unknown_hint(mut self, hint: &'static str) -> Self {
+        self.unknown_hint = Some(hint);
+        self
+    }
+
+    /// Forgets the tree and the script's connection, as before the first commit, keeping the
+    /// registry and settings. For a host that restarts the script (`effect-rune run --watch`
+    /// when a change cannot hot swap); connect the new runtime after it.
+    pub fn reset(&mut self) {
+        self.nodes.clear();
+        self.parents.clear();
+        self.inputs.clear();
+        self.typing.clear();
+        self.events = None;
+        self.lives = Lives::new();
+        self.status = Status::Waiting;
+        self.stamp += 1;
+        self.last_seq = 0;
     }
 
     pub fn status(&self) -> &Status {
@@ -518,7 +543,11 @@ impl<S: 'static> EffectView<S> {
         let kit = b.kit;
         let r = &n.rec;
         let Some(reg) = self.registry.get(name) else {
-            return error_card("Unknown view", name, kit);
+            let detail = match self.unknown_hint {
+                Some(hint) => format!("{name}: {hint}"),
+                None => name.to_owned(),
+            };
+            return error_card("Unknown view", &detail, kit);
         };
         let children = if reg.is_container() {
             self.children(n, b)

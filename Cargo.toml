@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "examples/*"]
-exclude = ["spikes"]
+# examples/todo-ts is TS only (the runner runs it).
+exclude = ["spikes", "examples/todo-ts"]
 
 [workspace.package]
 edition = "2024"
@@ -14,6 +15,7 @@ rust-version = "1.99"
 effect-rune = { path = "crates/effect-rune" }
 effect-rune-build = { path = "crates/effect-rune-build" }
 effect-rune-js = { path = "crates/effect-rune-js" }
+effect-rune-runner = { path = "crates/effect-rune-runner" }
 
 # Rune is git-only (its crates are 0.0.1 and unpublished). Pin one rev for every Rune crate.
 rune = { git = "https://github.com/anomalyco/rune", rev = "45e2375524e64ba4b45ea3f1800056c8a6774f91" }
