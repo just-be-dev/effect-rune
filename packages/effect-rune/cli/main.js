@@ -158,7 +158,15 @@ const findRunner = (custom, base) => {
 /** Builds the custom runner crate in `dir` and returns its binary. */
 const cargoBuild = (/** @type {string} */ dir) => {
   process.stderr.write(`effect-rune: building the runner in ${dir}\n`)
-  const r = spawnSync("cargo", ["build", "--release", "--message-format=json-render-diagnostics"], {
+  // The crate's rust-toolchain.toml pins Rune's toolchain. Version managers (mise) put a shim
+  // first on PATH that sets RUSTUP_TOOLCHAIN, which beats the file, so name the channel
+  // explicitly: rustup's `+channel` wins over both.
+  const toolchain = path.join(dir, "rust-toolchain.toml")
+  const channel = fs.existsSync(toolchain)
+    ? /^\s*channel\s*=\s*"([^"]+)"/m.exec(fs.readFileSync(toolchain, "utf8"))?.[1]
+    : undefined
+  const args = ["build", "--release", "--message-format=json-render-diagnostics"]
+  const r = spawnSync("cargo", channel === undefined ? args : [`+${channel}`, ...args], {
     cwd: dir,
     stdio: ["ignore", "pipe", "inherit"],
     encoding: "utf8",

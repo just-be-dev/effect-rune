@@ -283,20 +283,24 @@ fn prefs(host: HostFunctions, config: &ServiceConfig) -> HostFunctions {
             .remove(&k.key)
             .map_err(|e| format!("removing preference {:?}: {e}", k.key))
     })
-    // `Prefs` has no key listing; its file is the whole store, written on every change.
     .add_blocking("effect-rune/prefs.keys", move |(): ()| {
-        let store = keys.lock().map_err(|e| e.to_string())?;
-        let Some(path) = store.path() else {
-            return Ok(Vec::new());
-        };
-        match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice::<BTreeMap<String, Value>>(&bytes)
-                .map(|m| m.into_keys().collect())
-                .map_err(|e| format!("reading {}: {e}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(format!("reading {}: {e}", path.display())),
-        }
+        pref_keys(&*keys.lock().map_err(|e| e.to_string())?)
     })
+}
+
+/// The stored keys, sorted. `Prefs` has no key listing; its file is the whole store, written on
+/// every change.
+fn pref_keys(store: &Prefs) -> Result<Vec<String>, String> {
+    let Some(path) = store.path() else {
+        return Ok(Vec::new());
+    };
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<BTreeMap<String, Value>>(&bytes)
+            .map(|m| m.into_keys().collect())
+            .map_err(|e| format!("reading {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("reading {}: {e}", path.display())),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -691,6 +695,21 @@ mod tests {
                 "effect-rune/prefs.set"
             ]
         );
+        // The store the functions share lives under the root.
+        let config = ServiceConfig {
+            app_id: "test".into(),
+            root: Some(dir.clone()),
+        };
+        let mut store = config.prefs();
+        assert_eq!(pref_keys(&store), Ok(vec![]), "no file yet");
+        store.set("theme", &"dark").expect("set");
+        store.set("size", &serde_json::json!([3, 4])).expect("set");
+        assert!(file.exists(), "written under the root");
+        let again = config.prefs();
+        assert_eq!(again.get::<String>("theme").as_deref(), Some("dark"));
+        assert_eq!(pref_keys(&again), Ok(vec!["size".into(), "theme".into()]));
+        store.remove("theme").expect("remove");
+        assert_eq!(pref_keys(&config.prefs()), Ok(vec!["size".into()]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

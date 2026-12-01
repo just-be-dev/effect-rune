@@ -71,11 +71,31 @@ publish = false
 # The runner and Rune are git dependencies (neither is on crates.io yet). Keep the rev in step
 # with @just-be/effect-rune ${version}.
 effect-rune = { git = "${REPO}" }
-effect-rune-runner = { git = "${REPO}" }
+# \`tooling\`: Rune's --snap/--tree/--script in release builds, as the prebuilt runner has.
+effect-rune-runner = { git = "${REPO}", features = ["tooling"] }
+
+# Rune patches these crates.io crates with its own copies, and a dependency's [patch] does not
+# reach the workspace that depends on it, so every app that builds Rune repeats them.
+[patch.crates-io]
+${PATCHED.map(c => `${c} = { git = "https://github.com/anomalyco/rune", rev = "${RUNE_REV}" }`).join("\n")}
 
 [profile.release]
 lto = "thin"
+strip = true
 `
+
+/** Rune's rev (the root Cargo.toml's) and the crates.io crates it patches. */
+const RUNE_REV = "45e2375524e64ba4b45ea3f1800056c8a6774f91"
+const PATCHED = [
+  "wgpu-hal",
+  "naga",
+  "winit",
+  "sctk-adwaita",
+  "parley_engine",
+  "accesskit_windows",
+  "accesskit_atspi_common",
+  "accesskit_macos"
+]
 
 const runnerMain = `//! A custom runner: the standard one plus what this app needs in Rust. \`effect-rune run\`
 //! builds it (package.json's "effectRune.runner") and runs the app with it.
@@ -106,6 +126,12 @@ const toolchain = `[toolchain]
 # Rune's pinned toolchain.
 channel = "1.99.1"
 `
+
+/** `p` relative to the working directory when it is inside it, else absolute. */
+const shown = (/** @type {string} */ p) => {
+  const r = path.relative(process.cwd(), p)
+  return r.startsWith("..") || path.isAbsolute(r) ? p : r
+}
 
 /**
  * Writes the app into `dir`, leaving files that exist alone.
@@ -158,7 +184,7 @@ export const init = (dir, options) => {
     }
     fs.mkdirSync(path.dirname(p), { recursive: true })
     fs.writeFileSync(p, content)
-    process.stdout.write(`created ${path.relative(process.cwd(), p) || p}\n`)
+    process.stdout.write(`created ${shown(p)}\n`)
   }
-  process.stdout.write(`\nnext: cd ${path.relative(process.cwd(), root) || "."} && npm install && npx effect-rune run main.ts\n`)
+  process.stdout.write(`\nnext: cd ${shown(root) || "."} && npm install && npx effect-rune run main.ts\n`)
 }

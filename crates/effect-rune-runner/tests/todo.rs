@@ -20,16 +20,16 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
-/// Runs the `effect-rune` CLI in `cwd`.
+/// Runs the `effect-rune` CLI in `cwd`, under Bun (the repo's JS tool; Node works the same).
 fn cli(cwd: &Path, args: &[&str]) {
-    let node = std::env::var("NODE").unwrap_or_else(|_| "node".into());
-    let status = Command::new(node)
+    let bun = std::env::var("BUN").unwrap_or_else(|_| "bun".into());
+    let status = Command::new(bun)
         .current_dir(cwd)
         .arg(repo().join("packages/effect-rune/cli/main.js"))
         .args(args)
         .stdout(std::process::Stdio::null())
         .status()
-        .expect("node (run `bun install` at the repo root first)");
+        .expect("bun (run `bun install` at the repo root first)");
     assert!(status.success(), "effect-rune {args:?} failed");
 }
 
