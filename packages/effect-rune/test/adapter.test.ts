@@ -29,7 +29,9 @@ const Message = UiSchema.TaggedEnum({
 const Later = Command.make(
   "test/Later",
   { args: {} },
-  () => Effect.sleep(Duration.millis(20)).pipe(Effect.as(Message.Increment()))
+  // Long enough that `settle()` is done before it fires: Windows timers tick at ~15.6 ms, so
+  // settle's five `setTimeout(0)`s can take ~80 ms there.
+  () => Effect.sleep(Duration.millis(250)).pipe(Effect.as(Message.Increment()))
 )
 
 const Counter = component({
@@ -189,8 +191,8 @@ describe("adapter", () => {
     rust.send(rust.byKey("later").id, "press")
     await settle()
     expect(rust.textOf(rust.byKey("count"))).toBe("Count: 0")
-    await new Promise(r => setTimeout(r, 40))
-    await settle()
+    const deadline = Date.now() + 2000
+    while (rust.textOf(rust.byKey("count")) === "Count: 0" && Date.now() < deadline) await settle(10)
     expect(rust.textOf(rust.byKey("count"))).toBe("Count: 1")
     await close()
   })
