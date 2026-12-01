@@ -88,6 +88,21 @@ impl<S: 'static> Harness<S> {
         (self.lens)(&mut self.rt.state).status()
     }
 
+    /// The `seq` of the last commit applied.
+    pub fn last_seq(&mut self) -> u64 {
+        (self.lens)(&mut self.rt.state).last_seq()
+    }
+
+    /// Every element's key and path, for finding what to press in a test being written.
+    pub fn keys(&self) -> Vec<String> {
+        self.rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key.map(|k| format!("{k} @ {}", e.path)))
+            .collect()
+    }
+
     /// Applies everything the JS thread has sent, then lays out a frame.
     pub fn pump(&mut self) {
         while let Ok(m) = self.rx.try_recv() {

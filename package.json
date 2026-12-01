@@ -6,7 +6,7 @@
   "workspaces": ["packages/*", "examples/*"],
   "scripts": {
     "check": "bun run --filter '*' check",
-    "test": "bun run --filter '*' test"
+    "test": "bun run --filter '@just-be/effect-rune' test && cargo test --workspace"
   },
   "overrides": {
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750"

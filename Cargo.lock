@@ -999,6 +999,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "feed"
+version = "0.0.0"
+dependencies = [
+ "effect-rune",
+ "effect-rune-build",
+ "effect-rune-js",
+ "rune",
+ "serde",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"

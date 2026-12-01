@@ -86,6 +86,9 @@ pub enum Kind {
     /// A text run: a text node's own `text`, or an element whose text children are joined.
     Text,
     Spacer,
+    /// A scrolling column that builds only the rows in view (section 4.6). Its `props` carry
+    /// `rowHeight`, the estimated row height in points (default 32).
+    VirtualList,
     /// A view from the [`Registry`](crate::Registry), Kit controls included.
     Registered {
         name: String,
@@ -396,7 +399,9 @@ pub struct Style {
     pub enter: Option<String>,
     /// How the node leaves, in the same words as `enter`.
     pub exit: Option<String>,
-    /// Springs this subtree's horizontal layout when it moves or resizes (`El::animate_layout`).
+    /// Layout motion. An animated commit already springs every node to its new frame; `true`
+    /// also springs the horizontal layout of a row's contents (`El::animate_layout`), `false`
+    /// lands this node's frame at once (`El::frame_motion(Anim::INSTANT)`).
     pub layout: Option<bool>,
     /// Shared-element motion: when a node with this id leaves in the same commit another one
     /// with it mounts, the new one flies from where the old one was (`El::matched`).

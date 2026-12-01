@@ -23,7 +23,7 @@ patches Rune itself uses); expect about 5 minutes. Nothing else is needed: no `.
 cargo fmt --all --check
 cargo clippy --all-targets
 cargo test                 # Rust unit tests, EffectView apply/view, every example's headless tests
-bun run test               # TS adapter tests (packages/effect-rune) + `cargo test -p counter`
+bun run test               # TS adapter tests (packages/effect-rune), then `cargo test --workspace`
 bun run check              # tsc --noEmit for every TS workspace
 ```
 
@@ -49,6 +49,7 @@ files in `packages/effect-rune/src/protocol/` are generated; after changing the 
 cargo run -p counter --release      # M1: buttons, toggle, slider, a timer
 cargo run -p presets --release      # M2: app registrations, Kit token styles, scoped child
 cargo run -p form --release         # M2: controlled text fields, validation, focus/scroll
+cargo run -p feed --release         # M3: host functions, virtualList, Kit list, motion, Live
 ```
 
 Each example has the same shape: `app.ts` is the `@effect/ui` app, `main.ts` calls
@@ -59,5 +60,15 @@ debug builds:
 cargo run -p counter -- --script examples/counter/snap.json --snap counter.png --at 2 --scale 2
 cargo run -p form -- --script examples/form/snap.json --snap form.png --at 2.2 --scale 2
 cargo run -p presets -- --script examples/presets/snap.json --snap presets.png --at 1.6 --scale 2
+cargo run -p feed -- --script examples/feed/snap.json --snap feed.png --at 2.4 --scale 2
 cargo run -p counter -- --tree tree.json
+```
+
+## Measurements
+
+These are ignored tests; run them in release:
+
+```sh
+cargo test --release -p effect-rune --test virtual_bench -- --ignored --nocapture   # virtualList
+cargo test --release -p feed --test startup -- --ignored --nocapture               # startup
 ```

@@ -163,6 +163,11 @@ Context and prelude take about 1 ms; parsing and running the 180 KB bundle to th
 bytecode (`rquickjs::Module::write`, loaded with `Module::load`) if startup passes 50 ms. The window
 opens without waiting: the `EffectView` shows a placeholder until the first commit.
 
+Measured in M3 (`examples/feed/tests/startup.rs`, 206 KB minified bundle, M-series Mac): thread
+start to the first commit takes 18.7 ms median (18.1–19.6 ms over 20 runs) in release and 18.3 ms
+in debug (QuickJS is built optimized in both). That is under 50 ms, so there is no bytecode
+precompilation; the test is there to re-measure when bundles grow.
+
 ### Building
 
 `rquickjs` with features `futures` (Promise ↔ Rust future for host functions) and `bindgen` (needed
@@ -354,7 +359,8 @@ JS sends records for every row (cheap data) and `virtual_rows(count, key, build)
 for visible rows from those records in `&S`, with `virtual_rows_version` bumped when the row list
 changes. That holds to tens of thousands of simple rows. Past that, a windowed mode where Rust
 reports the visible range as an event and JS renders a window plus overscan; decided in M3 with a
-benchmark.
+benchmark. **Decided (M3): no windowed mode.** `virtual_rows` builds rows from records in `&S`
+and mounts 1,000 or 10,000 of them in about 1 ms; see "M3 as built".
 
 ### 4.7 Motion
 
@@ -721,6 +727,80 @@ effect-rune/
 - **Snapshots use virtual time, JS timers wall time**: `--snap --at 2` renders after 2 s of
   Rune's clock, but the script's timers run on the JS thread's real clock, so a ticking
   Subscription shows fewer ticks in a snapshot than the timestamp suggests.
+
+### M3 as built (changes to the plan above)
+
+- **Protocol v3** (`PROTOCOL_VERSION = 3`). `NodeRecord.live: Vec<LiveBinding>`
+  (`{ prop, live, smooth? }`, `prop` one of `opacity`, `scale`, `rotation`, `blur`, `offset`);
+  `Commit.motion` is `Default | Instant | Animated | Spring { duration, bounce }`: section 4.7's
+  `Spring(name)` became numbers, since named springs are Kit tokens that the JS side has no names
+  for. `Kind::VirtualList` is new; `Style` gained `enter`, `exit`, `matched` and `layout`.
+- **Host functions.** Rust: `HostFunctions::new().add(name, async fn)` /
+  `.add_blocking(name, fn)` in `Options::host`. Arguments and results are serde JSON. Each call
+  runs on its **own thread** (a small park/unpark executor), not on `rune::task::spawn` as section
+  3.4 said: the `effect-js` thread is not Rune's, and a thread per call keeps a blocking function
+  harmless. A function that needs tokio enters its own runtime. The reply goes through the JS
+  inbox and settles the call's callback; interrupting the Effect cancels the call (the future is
+  dropped at its next wake). TS: `RuneHostFn.call(name, args)` and the typed
+  `RuneHostFn.make(name, { args, success })` (Schema-encoded args, decoded result), both failing
+  with `HostCallError` (not registered, `Err`, or a result that does not decode).
+- **`virtualList`** (`h.virtualList.rowHeight(56)`): every row's record still goes over the
+  protocol (cheap), and Rust builds `El`s only for the mounted window. With
+  `EffectView::with_reader(|s| &s.fx)` it uses `El::virtual_rows` (rows built by index from
+  `&S`); without one it falls back to `El::virtualize` over memoized rows. The benchmark
+  (`crates/effect-rune/tests/virtual_bench.rs`, release, one row change and a scroll frame):
+
+  | mode | rows | mount ms | change ms | scroll ms/frame |
+  | --- | ---: | ---: | ---: | ---: |
+  | full (no windowing) | 100 | 2.1 | 0.16 | 0.05 |
+  | full | 1,000 | 16.2 | 1.18 | 0.25 |
+  | `virtualize` | 1,000 | 1.9 | 0.20 | 0.11 |
+  | `virtualize` | 10,000 | 8.5 | 1.90 | 0.29 |
+  | `virtual_rows` | 100 | 0.9 | 0.11 | 0.10 |
+  | `virtual_rows` | 1,000 | 0.9 | 0.12 | 0.15 |
+  | `virtual_rows` | 10,000 | 1.4 | 0.16 | 0.16 |
+
+  Decision: `virtual_rows` from records; no windowed JS mode (it would add a round trip on
+  every scroll). Use `virtualList` past about 100 rows; a plain `col` with `scroll` is fine below.
+  Rune mounts the viewport plus two viewports of overscan (at least 32 rows).
+- **Kit `list`** (`h.kit.list`): `rune_kit::List` with `items` (`label`, `group`, `selected`),
+  `active`, `divider`, `emptyMessage`, and an optional search field (`searchPlaceholder`) whose
+  text is a controlled `value` like a text field's. Events: `select` (row index), `change` (search
+  text). Filtering is the Model's job. Kit keys the rows `item{i}` and the field `input`.
+  It is for short lists; long ones are a `virtualList`.
+- **Motion (4.7) as built.** Per node: `enter`/`exit` take rune-luau strings (`fade[:o]`,
+  `scale[:s]`, `slide-up|down|left|right[:pts]`, `blur[:sigma]`, `spring:<secs>[:<bounce>]`,
+  `none`); a string that does not parse is logged and the node renders without it. `matched: id`
+  is `El::matched`. `layout` differs from the plan: Rune already springs every node to its new
+  frame on an animated commit, so `layout: true` adds `El::animate_layout` (horizontal motion of a
+  row's contents) and `layout: false` lands that node at once. Per commit: `$.viewTransition(types)`
+  goes through the adapter's `Host.viewTransition`; `["instant"]` gives `Instant`,
+  `["spring:<secs>[:<bounce>]"]` gives `Spring`, anything else gives `Animated`, and the motion
+  applies to that one commit only. Per-message motion (`.on("press", Msg, { motion })`) is not
+  built: `viewTransition` in `update` covers it.
+- **Live bindings.** `.live(prop, name, smooth?)` binds a node's paint to a named `Live`;
+  `RuneLive.set(name, value)` sets it from the JS thread (number, or `[x, y]` for `offset`) and
+  `RuneLive.drive(key, name, stream)` is a Subscription that sets it from a `Stream`. A name keeps
+  the kind it was first set with. No commit, no `update`, no view rerun; Rune samples the value on
+  the next frame and wakes the window. Optional `rest` springs from the plan were left out (no
+  use for them yet).
+- **`examples/feed`**: a story feed. Pages come from `fetchStories` and live polling from
+  `fetchLatest`, two blocking host functions with 350 ms latency and an offline switch for tests.
+  It has a `virtualList` of 56-point rows (vote button, hide, slide-down/fade motion), a Kit list
+  of topics with search, a loading dot pulsed by a `Live` value, and an error card with a retry.
+  It has 7 headless tests (`examples/feed/tests/feed.rs`), a startup measurement
+  (`tests/startup.rs`, ignored by default) and a `snap.json`.
+- **Tests added in M3**: `crates/effect-rune/tests/motion.rs` (6: enter/exit, instant, layout
+  spring, `layout: false`, matched flight, Live without commits; mutation-checked),
+  `motion.rs`/`live.rs`/`host.rs` unit tests, `packages/effect-rune/test/m3.test.ts` (adapter:
+  motion, live bindings, host calls, virtualList, kit list), and the feed's tests. `bun run test`
+  at the root runs the adapter's tests and then `cargo test --workspace`.
+- **For M4 (runner)**: the runner's standard services (HTTP, preferences, files, shell) are
+  `HostFunctions` it registers itself, with the same JSON bridge. `RuneHostFn.make` is the TS
+  side, so the runner should ship a typed TS module for its services. The runner has to call
+  `with_reader` (or `virtualList` falls back to `virtualize`). Startup is about 19 ms for a
+  206 KB bundle, so `--watch` reload can re-evaluate from source; source maps (M4) only add parse
+  time. `Harness::keys()` lists element keys and paths when writing a headless test.
 
 ### Risks
 

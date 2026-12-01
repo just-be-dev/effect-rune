@@ -72,7 +72,9 @@ enter?: string,
  */
 exit?: string, 
 /**
- * Springs this subtree's horizontal layout when it moves or resizes (`El::animate_layout`).
+ * Layout motion. An animated commit already springs every node to its new frame; `true`
+ * also springs the horizontal layout of a row's contents (`El::animate_layout`), `false`
+ * lands this node's frame at once (`El::frame_motion(Anim::INSTANT)`).
  */
 layout?: boolean, 
 /**

@@ -16,7 +16,11 @@ import * as Schema from "effect/Schema"
 import type {
   ButtonProps,
   ErrorCardProps,
+  ListProps,
+  LiveBinding,
+  LiveProp,
   SliderProps,
+  SpringSpec,
   Style,
   TextFieldProps,
   ToggleProps
@@ -27,15 +31,44 @@ const withStyle = <B extends View.ElementBuilder<any, any, any, any>>(b: B, styl
   return b.prop("style", current === undefined ? style : { ...current, ...style })
 }
 
+const withLive = <B extends View.ElementBuilder<any, any, any, any>>(
+  b: B,
+  prop: LiveProp,
+  live: string,
+  smooth: SpringSpec | undefined
+): B => {
+  const current = (b.props["live"] ?? []) as ReadonlyArray<LiveBinding>
+  const binding: LiveBinding = smooth === undefined ? { prop, live } : { prop, live, smooth }
+  return b.prop("live", [...current.filter(l => l.prop !== prop), binding])
+}
+
 /** A layout tag: children, and `style` for layout and paint. */
 export class Layout<Msg> extends View.ContainerBuilder<Msg, never, {}, RuneNode> {
   /** Merges `style` into this element's style (section 4.4). */
   style(style: Style): this {
     return withStyle(this, style)
   }
+  /**
+   * Binds paint-only `prop` to the `Live` value `live` (section 4.7): `RuneLive.set` moves it
+   * on the next frame without a render. `smooth` eases each new value in on that spring.
+   */
+  live(prop: LiveProp, live: string, smooth?: SpringSpec): this {
+    return withLive(this, prop, live, smooth)
+  }
   /** Also tells Rune: the key becomes the element's Rune key (springs, focus, tests' `find`). */
   override key(key: string): this {
     return super.key(key).prop("key", key)
+  }
+}
+
+/**
+ * `virtualList`: a scrolling column whose children are its rows. Rune lays out (and, with
+ * `EffectView::with_reader`, builds) only the rows in view (section 4.6). Give rows keys.
+ */
+export class VirtualList<Msg> extends Layout<Msg> {
+  /** The estimated row height in points (32 by default); rows may differ, Rune measures them. */
+  rowHeight(points: number): this {
+    return this.prop("rowHeight", points)
   }
 }
 
@@ -54,6 +87,7 @@ export class Leaf<Msg> extends View.ElementBuilder<Msg, never, {}, RuneNode> {
 export interface Control<Msg, Props, Events> extends View.ElementBuilder<Msg, never, Events, RuneNode> {
   prop<K extends keyof Props & string>(name: K, value: Props[K]): this
   style(style: Style): this
+  live(prop: LiveProp, live: string, smooth?: SpringSpec): this
 }
 
 /** A registered container view: a [`Control`] that also takes Effect children. */
@@ -62,11 +96,15 @@ export interface ContainerControl<Msg, Props, Events>
 {
   prop<K extends keyof Props & string>(name: K, value: Props[K]): this
   style(style: Style): this
+  live(prop: LiveProp, live: string, smooth?: SpringSpec): this
 }
 
 class ContainerControlBuilder<Msg> extends View.ContainerBuilder<Msg, never, any, RuneNode> {
   style(style: Style): this {
     return withStyle(this, style)
+  }
+  live(prop: LiveProp, live: string, smooth?: SpringSpec): this {
+    return withLive(this, prop, live, smooth)
   }
   override key(key: string): this {
     return super.key(key).prop("key", key)
@@ -76,6 +114,9 @@ class ContainerControlBuilder<Msg> extends View.ContainerBuilder<Msg, never, any
 class ControlBuilder<Msg> extends View.ElementBuilder<Msg, never, any, RuneNode> {
   style(style: Style): this {
     return withStyle(this, style)
+  }
+  live(prop: LiveProp, live: string, smooth?: SpringSpec): this {
+    return withLive(this, prop, live, smooth)
   }
   /** Also tells Rune: the key becomes the element's Rune key (springs, focus, tests' `find`). */
   override key(key: string): this {
@@ -92,6 +133,11 @@ export interface Kit<Msg> {
   readonly textField: Control<Msg, TextFieldProps, { change: string; submit: undefined }>
   /** The card failures show: a component's fallback can render one. */
   readonly errorCard: Control<Msg, ErrorCardProps, {}>
+  /**
+   * Rune Kit's list: `select` sends a row's index. With `searchPlaceholder`, a search field
+   * above it; its `value` is controlled like a text field's and each edit sends `change`.
+   */
+  readonly list: Control<Msg, ListProps, { select: number; change: string }>
 }
 
 type Tags<Msg> = {
@@ -100,6 +146,7 @@ type Tags<Msg> = {
   readonly box: View.Shorthand<Layout<Msg>>
   readonly text: View.Shorthand<Layout<Msg>>
   readonly spacer: Leaf<Msg>
+  readonly virtualList: View.Shorthand<VirtualList<Msg>>
   readonly kit: Kit<Msg>
 }
 
@@ -117,7 +164,8 @@ const kit: Kit<never> = {
     TextFieldProps,
     { change: string; submit: undefined }
   >,
-  errorCard: new ControlBuilder("kit.errorCard") as Control<never, ErrorCardProps, {}>
+  errorCard: new ControlBuilder("kit.errorCard") as Control<never, ErrorCardProps, {}>,
+  list: new ControlBuilder("kit.list") as Control<never, ListProps, { select: number; change: string }>
 }
 
 export const vocabulary: View.Vocabulary<Elements> = {
@@ -128,6 +176,7 @@ export const vocabulary: View.Vocabulary<Elements> = {
     box: View.shorthand(new Layout("box")),
     text: View.shorthand(new Layout("text")),
     spacer: new Leaf("spacer"),
+    virtualList: View.shorthand(new VirtualList("virtualList")),
     // SAFETY: not a builder but a group of them. @effect/ui only copies `tags` onto the helper's
     // prototype (View.ts `Object.assign(Made.prototype, elements.tags)`), so `h.kit.button` works.
     kit: kit as unknown as View.ElementBuilder<any, any, any, any>

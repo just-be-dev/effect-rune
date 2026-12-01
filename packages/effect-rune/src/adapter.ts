@@ -11,7 +11,7 @@
  */
 import type * as Renderer from "@effect/ui/Renderer"
 import type * as View from "@effect/ui/View"
-import type { Commit, Event, Hello, Kind, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
+import type { Commit, Event, Hello, Kind, LiveBinding, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
 /** The current protocol version. Must match `effect_rune::PROTOCOL_VERSION`. */
 export const PROTOCOL_VERSION = 3
@@ -31,7 +31,29 @@ const layoutKinds: Readonly<Record<string, Kind>> = {
   col: { _tag: "Col" },
   box: { _tag: "Box" },
   text: { _tag: "Text" },
-  spacer: { _tag: "Spacer" }
+  spacer: { _tag: "Spacer" },
+  virtualList: { _tag: "VirtualList" }
+}
+
+/** Kinds whose record carries `props`. */
+const takesProps = (kind: Kind) => kind._tag === "Registered" || kind._tag === "VirtualList"
+
+/**
+ * The `Motion` a flush's `$.viewTransition(types)` asks for (section 4.7): `"instant"` lands it
+ * at once, `"spring:<secs>[:<bounce>]"` animates on that spring, anything else (or `[]`) animates
+ * on Rune's default spring. The first type that names a motion wins.
+ */
+export const motionOf = (types: ReadonlyArray<string>): Motion => {
+  for (const t of types) {
+    if (t === "instant") return { _tag: "Instant" }
+    if (t.startsWith("spring:")) {
+      const [d, b] = t.slice(7).split(":").map(Number)
+      if (d !== undefined && Number.isFinite(d) && d > 0) {
+        return { _tag: "Spring", duration: d, bounce: b !== undefined && Number.isFinite(b) ? b : 0 }
+      }
+    }
+  }
+  return { _tag: "Animated" }
 }
 
 /** Tags that take children. Registered views decide for themselves on the Rust side. */
@@ -45,6 +67,7 @@ export class RuneNode {
   key: string | undefined = undefined
   style: Style = {}
   props: Record<string, unknown> = {}
+  live: Array<LiveBinding> = []
   handlers: Readonly<Record<string, View.Handler<unknown, any>>> = {}
   dispatch: Renderer.Dispatch | undefined = undefined
   /** Sent to Rust at least once, so removing it needs a `drop`. */
@@ -107,6 +130,7 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
   const dropped = new Set<number>()
   let requests: Array<Request> = []
   let commitQueued = false
+  let motion: Motion = { _tag: "Default" }
 
   const root = new RuneNode(0, "root", { _tag: "Root" })
   nodes.set(0, root)
@@ -153,10 +177,11 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
       id: node.id,
       kind: node.kind,
       style: node.style,
-      props: node.kind._tag === "Registered" ? node.props : null,
+      props: takesProps(node.kind) ? node.props : null,
       on: node.on,
       children: node.children.map(c => c.id),
-      rev: node.rev
+      rev: node.rev,
+      live: node.live
     }
     if (node.key !== undefined) rec.key = node.key
     if (node.text !== undefined) rec.text = node.text
@@ -195,8 +220,12 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
         const next = (value ?? {}) as Style
         if (sameJson(node.style, next)) return
         node.style = next
+      } else if (name === "live") {
+        const next = (value ?? []) as Array<LiveBinding>
+        if (sameJson(node.live, next)) return
+        node.live = next
       } else {
-        if (node.kind._tag !== "Registered") {
+        if (!takesProps(node.kind)) {
           throw new Error(`effect-rune: <${node.tag}> has no prop '${name}'; layout tags take style()`)
         }
         if (sameJson(node.props[name], value)) return
@@ -246,7 +275,14 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
       node.dispatch = dispatch
       if (node.on.join(",") !== before) touch(node)
     },
-    commit: () => adapter.commit()
+    commit: () => adapter.commit(),
+    // A flush whose update asked for `$.viewTransition(types)`. `@effect/ui` renders the rest of
+    // the flush after `update` (deferred), so the motion rides on the next commit that sends
+    // anything, then goes back to Default.
+    viewTransition(update, types) {
+      motion = motionOf(types)
+      update()
+    }
   }
 
   const adapter: Adapter = {
@@ -289,9 +325,9 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
         node.sent = true
         upsert.push(record(node))
       }
-      const motion: Motion = { _tag: "Default" }
       const commit: Commit = { seq: ++seq, upsert, drop: [...dropped], motion, requests }
       requests = []
+      motion = { _tag: "Default" }
       if (replyTo !== undefined) commit.repliesTo = replyTo
       dirty.clear()
       dropped.clear()

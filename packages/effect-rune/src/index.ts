@@ -14,14 +14,25 @@ import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
 import type * as Scope from "effect/Scope"
 import { type Adapter, makeAdapter, type Transport } from "./adapter.ts"
-import { RuneHost } from "./command.ts"
+import { type LiveValue, RuneHost } from "./command.ts"
 import type { Commit, Event, Hello } from "./protocol/index.ts"
 import type { Elements } from "./vocabulary.ts"
 
-export { ADAPTER_VERSION, type Adapter, makeAdapter, PROTOCOL_VERSION, RuneNode, type Transport } from "./adapter.ts"
+export {
+  ADAPTER_VERSION,
+  type Adapter,
+  makeAdapter,
+  motionOf,
+  PROTOCOL_VERSION,
+  RuneNode,
+  type Transport
+} from "./adapter.ts"
 export type * from "./protocol/index.ts"
 export * as RuneCommand from "./command.ts"
-export { RuneHost } from "./command.ts"
+export { type LiveValue, RuneHost } from "./command.ts"
+export * as RuneHostFn from "./host.ts"
+export * as RuneLive from "./live.ts"
+export { HostCallError } from "./host.ts"
 export {
   component,
   type ContainerControl,
@@ -35,6 +46,7 @@ export {
   type RuneContainer,
   type RuneView,
   type RuneViewOptions,
+  VirtualList,
   vocabulary
 } from "./vocabulary.ts"
 
@@ -54,7 +66,12 @@ export type Root<Props> = Component.Members<
  * Mounts `root` into `adapter`'s surface for the current scope: sends the `Hello`, renders, and
  * commits once per flush. A root that fails shows its cause as text instead.
  */
-export const mount = <Props>(adapter: Adapter, root: Root<Props>, props: NoInfer<Props>) =>
+export const mount = <Props>(
+  adapter: Adapter,
+  root: Root<Props>,
+  props: NoInfer<Props>,
+  native: NativeHost = detached
+) =>
   Effect.suspend(() => {
     adapter.hello()
     return Renderer.mount(root, props, adapter.root, {
@@ -65,14 +82,37 @@ export const mount = <Props>(adapter: Adapter, root: Root<Props>, props: NoInfer
     })
   }).pipe(
     Effect.provideService(Renderer.Renderer, { host: adapter.host }),
-    Effect.provideService(RuneHost, { request: r => adapter.request(r) })
+    Effect.provideService(RuneHost, {
+      request: r => adapter.request(r),
+      setLive: native.setLive,
+      call: native.call
+    })
   )
+
+/** What the native runtime offers besides commits: `Live` values and host function calls. */
+export interface NativeHost {
+  readonly setLive: (name: string, value: LiveValue) => void
+  readonly call: (name: string, args: unknown, done: (ok: boolean, value: unknown) => void) => () => void
+}
+
+/** A surface with no native runtime: `Live` values go nowhere, host calls fail. */
+const detached: NativeHost = {
+  setLive: () => {},
+  call: (name, _args, done) => {
+    queueMicrotask(() => done(false, `no host function ${JSON.stringify(name)} outside effect-rune-js`))
+    return () => {}
+  }
+}
 
 /** The globals `effect-rune-js`'s prelude installs. */
 export interface NativeBridge {
   readonly native: true
   hello(hello: Hello): void
   commit(commit: Commit): void
+  /** Starts a host function call; returns its id. */
+  call(name: string, args: unknown, done: (ok: boolean, value: unknown) => void): number
+  cancelCall(id: number): void
+  setLive(name: string, value: LiveValue): void
   dispatch: ((event: Event) => void) | undefined
   close: (() => Promise<void>) | undefined
 }
@@ -91,7 +131,20 @@ export const RuneApp = {
     if (bridge?.native !== true) {
       throw new Error("@just-be/effect-rune: RuneApp.run needs the effect-rune-js runtime")
     }
-    return RuneApp.runWith({ hello: h => bridge.hello(h), commit: c => bridge.commit(c) }, root, props, bridge)
+    const native: NativeHost = {
+      setLive: (name, value) => bridge.setLive(name, value),
+      call: (name, args, done) => {
+        const id = bridge.call(name, args, done)
+        return () => bridge.cancelCall(id)
+      }
+    }
+    return RuneApp.runWith(
+      { hello: h => bridge.hello(h), commit: c => bridge.commit(c) },
+      root,
+      props,
+      bridge,
+      native
+    )
   },
 
   /** `run` against any transport; `events` gets `dispatch` and `close` set. For tests. */
@@ -99,12 +152,13 @@ export const RuneApp = {
     transport: Transport,
     root: Root<Props>,
     props: NoInfer<Props>,
-    events: Pick<NativeBridge, "dispatch" | "close">
+    events: Pick<NativeBridge, "dispatch" | "close">,
+    native: NativeHost = detached
   ): () => Promise<void> {
     const adapter = makeAdapter(transport, {
       onStrayEvent: e => console.debug(`effect-rune: dropped '${e.name}' for node ${e.node}`)
     })
-    const fiber = Effect.runFork(Effect.scoped(Effect.andThen(mount(adapter, root, props), Effect.never)))
+    const fiber = Effect.runFork(Effect.scoped(Effect.andThen(mount(adapter, root, props, native), Effect.never)))
     fiber.addObserver(exit => {
       if (exit._tag === "Failure" && !Cause.hasInterruptsOnly(exit.cause)) {
         console.error(Cause.pretty(exit.cause))

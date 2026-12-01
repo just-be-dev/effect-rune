@@ -1,12 +1,13 @@
 //! [`EffectView`]: the node records one surface shows, applied from commits and built into
 //! `El`s with one `rune::memo` per node.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::hash::BuildHasher;
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Cx, El, TextEdit, Tx, col, memo, row, spacer, text};
+use rune::{Cx, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, memo, row, spacer, text};
 use rune_kit::Kit;
 
 use crate::events::EventSender;
@@ -56,6 +57,8 @@ pub struct EffectView<S> {
     typing: HashSet<EventId>,
     registry: Rc<Registry<S>>,
     lens: fn(&mut S) -> &mut EffectView<S>,
+    /// The read-only lens `virtualList` builds its rows through (`with_reader`).
+    reader: Option<fn(&S) -> &EffectView<S>>,
     theme: fn(bool) -> Kit,
     surface: u32,
     status: Status,
@@ -78,12 +81,23 @@ impl<S: 'static> EffectView<S> {
             typing: HashSet::new(),
             registry: Rc::new(registry),
             lens,
+            reader: None,
             theme: Kit::neutral,
             surface: 0,
             status: Status::Waiting,
             stamp: 0,
             last_seq: 0,
         }
+    }
+
+    /// Lets `virtualList` build only the rows in view (`El::virtual_rows`), reading this view
+    /// from the app's state through `reader` (`|s: &State| &s.fx`, the read twin of the lens).
+    /// Without it a `virtualList` still lays out only the rows in view, but builds every row's
+    /// (memoized) `El` on each rebuild (`El::virtualize`), as the benchmark in
+    /// `tests/virtual_bench.rs` measures.
+    pub fn with_reader(mut self, reader: fn(&S) -> &EffectView<S>) -> Self {
+        self.reader = Some(reader);
+        self
     }
 
     /// Themes controls and colour tokens with `theme(dark)` instead of `Kit::neutral`.
@@ -360,7 +374,7 @@ impl<S: 'static> EffectView<S> {
             _ if self.nodes.contains_key(&ROOT) => {
                 let b = Build {
                     kit,
-                    edits: self.edit_versions(),
+                    edits: Rc::new(self.edit_versions()),
                 };
                 self.build(ROOT, &b)
             }
@@ -424,6 +438,7 @@ impl<S: 'static> EffectView<S> {
             Kind::Col => apply_style(col(), &r.style, kit).children(self.children(n, b)),
             Kind::Box => apply_style(rune::el(), &r.style, kit).children(self.children(n, b)),
             Kind::Spacer => apply_style(spacer(), &r.style, kit),
+            Kind::VirtualList => self.build_virtual(n, b),
             Kind::Text => {
                 // A text node, or a text element whose text children are joined.
                 let content = match &r.text {
@@ -438,6 +453,65 @@ impl<S: 'static> EffectView<S> {
             }
             Kind::Registered { name } => self.build_registered(n, name, b),
         }
+    }
+
+    /// A scroll viewport around a column of rows Rune lays out only in view (section 4.6). With
+    /// a reader, rows are also built only in view, by index, from the records in `&S`.
+    fn build_virtual(&self, n: &Node, b: &Build<'_>) -> El {
+        let r = &n.rec;
+        let row_h = r
+            .props
+            .get("rowHeight")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .filter(|h| *h > 0.0)
+            .unwrap_or(32.0);
+        let outer = col().w_full().grow(1.0).scroll(ScrollSpec {
+            stick_bottom: r.style.stick_bottom == Some(true),
+        });
+        let outer = apply_style(outer, &r.style, b.kit);
+        let rows = col()
+            .key(format!("{}/rows", n.key))
+            .w_full()
+            .growth(GrowthSpec::default());
+        let Some(reader) = self.reader else {
+            return outer.child(rows.virtualize(row_h).children(self.children(n, b)));
+        };
+        let parent = r.id;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        r.children.hash(&mut h);
+        let (kit, edits) = (b.kit.clone(), b.edits.clone());
+        let rows = rows
+            .virtual_rows(
+                r.children.len(),
+                row_h,
+                move |s: &S, i| {
+                    let v = reader(s);
+                    match v.child(parent, i) {
+                        Some(c) => Cow::Borrowed(&*c.key),
+                        None => Cow::Owned(format!("missing{i}")),
+                    }
+                },
+                move |s: &S, i| {
+                    let v = reader(s);
+                    let b = Build {
+                        kit: &kit,
+                        edits: edits.clone(),
+                    };
+                    match v.child(parent, i) {
+                        Some(c) => v.build(c.rec.id, &b),
+                        None => col(),
+                    }
+                },
+            )
+            .virtual_rows_version(h.finish());
+        outer.child(rows)
+    }
+
+    /// Child `i` of node `parent`.
+    fn child(&self, parent: NodeId, i: usize) -> Option<&Node> {
+        let id = self.nodes.get(&parent)?.rec.children.get(i)?;
+        self.nodes.get(id)
     }
 
     fn build_registered(&self, n: &Node, name: &str, b: &Build<'_>) -> El {
@@ -489,7 +563,7 @@ impl<S: 'static> EffectView<S> {
 /// What `build` passes down: the Kit, and each node's share of its text inputs' state.
 struct Build<'a> {
     kit: &'a Kit,
-    edits: HashMap<NodeId, u64>,
+    edits: Rc<HashMap<NodeId, u64>>,
 }
 
 /// Takes JS's `value` for a text input if it answers the latest edit (`rev` at least the

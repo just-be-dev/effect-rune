@@ -173,8 +173,10 @@ pub(crate) fn apply_motion(mut el: El, s: &Style) -> El {
         })
     };
     el = apply_presence(el, side(&s.enter, false), side(&s.exit, true));
-    if s.layout == Some(true) {
-        el = el.animate_layout();
+    match s.layout {
+        Some(true) => el = el.animate_layout(),
+        Some(false) => el = el.frame_motion(Anim::INSTANT),
+        None => {}
     }
     if let Some(id) = &s.matched {
         el = el.matched(id.clone());

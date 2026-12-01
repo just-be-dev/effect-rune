@@ -1,0 +1,6 @@
+[
+  {"t": 0.3, "key": "item2", "wait_s": 5},
+  {"t": 0.8, "key": "title-9997", "wait_s": 5},
+  {"t": 1.0, "key": "live"},
+  {"t": 1.2, "key": "dismiss-9990"}
+]

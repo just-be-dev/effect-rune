@@ -1,0 +1,22 @@
+[package]
+name = "feed"
+description = "effect-rune M3 demo: a story feed fetched through async host functions, a virtualized list with enter/exit/layout motion, a Kit list of topics, and Live values."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+effect-rune.workspace = true
+effect-rune-js.workspace = true
+rune.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+effect-rune-js = { workspace = true, features = ["testing"] }
+
+[build-dependencies]
+effect-rune-build.workspace = true
+
+[lints]
+workspace = true

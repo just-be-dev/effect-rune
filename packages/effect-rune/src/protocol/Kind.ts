@@ -3,4 +3,4 @@
 /**
  * What a node is.
  */
-export type Kind = { "_tag": "Root" } | { "_tag": "Row" } | { "_tag": "Col" } | { "_tag": "Box" } | { "_tag": "Text" } | { "_tag": "Spacer" } | { "_tag": "Registered", name: string, };
+export type Kind = { "_tag": "Root" } | { "_tag": "Row" } | { "_tag": "Col" } | { "_tag": "Box" } | { "_tag": "Text" } | { "_tag": "Spacer" } | { "_tag": "VirtualList" } | { "_tag": "Registered", name: string, };

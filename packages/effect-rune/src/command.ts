@@ -26,7 +26,20 @@ import type { Request } from "./protocol/index.ts"
 export class RuneHost extends Context.Service<RuneHost, {
   /** Queues `request` for the next commit. */
   readonly request: (request: Request) => void
+  /**
+   * Sets the `Live` value `name` (docs/DESIGN.md section 4.7): no commit, Rune samples it on the
+   * next frame. A number, or a point `[x, y]` for `offset`.
+   */
+  readonly setLive: (name: string, value: LiveValue) => void
+  /**
+   * Starts host function `name` with `args`; `done(ok, value)` is called once when it settles.
+   * Returns a function that cancels it (then `done` is never called).
+   */
+  readonly call: (name: string, args: unknown, done: (ok: boolean, value: unknown) => void) => () => void
 }>()("@just-be/effect-rune/RuneHost") {}
+
+/** What a `Live` value holds: a number, or a point for `offset`. */
+export type LiveValue = number | readonly [number, number]
 
 declare module "@effect/ui/Command" {
   interface FrameworkServices {
