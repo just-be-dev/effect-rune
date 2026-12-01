@@ -17,10 +17,12 @@ mod style;
 mod view;
 
 pub use events::{Emit, EventSender};
-pub use protocol::{Commit, Event, EventId, Hello, Kind, NodeId, NodeRecord, PROTOCOL_VERSION};
-pub use registry::{Registration, Registry};
+pub use protocol::{
+    Commit, Event, EventId, Hello, Kind, NodeId, NodeRecord, PROTOCOL_VERSION, Request,
+};
+pub use registry::{Registration, Registry, TextState};
 pub use style::{apply_style, resolve_color};
-pub use view::{EffectView, Status};
+pub use view::{EffectView, Status, error_card};
 
 /// What the JS side sends the UI thread.
 #[derive(Clone, Debug, PartialEq)]

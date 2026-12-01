@@ -26,6 +26,7 @@ fn rec(id: u32, kind: Kind, children: Vec<u32>) -> NodeRecord {
         props: serde_json::Value::Null,
         on: vec![],
         children,
+        rev: 0,
     }
 }
 
@@ -58,6 +59,7 @@ fn commit(seq: u64, upsert: Vec<NodeRecord>, drop: Vec<u32>) -> Commit {
         drop,
         motion: Motion::Default,
         replies_to: None,
+        requests: vec![],
     }
 }
 
@@ -66,7 +68,7 @@ type Sent = Arc<Mutex<Vec<Event>>>;
 fn runtime() -> (Runtime<State>, Sent) {
     let sent: Sent = Arc::default();
     let sink = sent.clone();
-    let mut fx = EffectView::new(Registry::kit());
+    let mut fx = EffectView::new(Registry::kit(), |s: &mut State| &mut s.fx);
     fx.connect(EventSender::new(move |e| sink.lock().unwrap().push(e)));
     let rt = Runtime::new(State { fx }, view, (400.0, 300.0), Env::new(true, 1.0));
     (rt, sent)

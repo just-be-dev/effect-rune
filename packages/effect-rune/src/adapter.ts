@@ -11,10 +11,10 @@
  */
 import type * as Renderer from "@effect/ui/Renderer"
 import type * as View from "@effect/ui/View"
-import type { Commit, Event, Hello, Kind, Motion, NodeRecord, Style } from "./protocol/index.ts"
+import type { Commit, Event, Hello, Kind, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
 /** The current protocol version. Must match `effect_rune::PROTOCOL_VERSION`. */
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 
 /** This package's version, sent in the `Hello`. */
 export const ADAPTER_VERSION = "0.0.0"
@@ -51,6 +51,12 @@ export class RuneNode {
   sent = false
   /** In the tree (or not yet inserted); false once removed. */
   alive = true
+  /**
+   * For controlled inputs: the latest input revision an event from this node carried
+   * (docs/DESIGN.md section 4.3). Sent with every record so Rust can tell a reply to its latest
+   * edit from a stale one.
+   */
+  rev = 0
   constructor(
     readonly id: number,
     readonly tag: string,
@@ -76,6 +82,12 @@ export interface Adapter {
   hello(): void
   /** Sends what changed since the last commit, if anything. `@effect/ui` calls it per flush. */
   commit(): void
+  /**
+   * Queues a focus or scroll request for Rust to carry out once it has applied the commit that
+   * carries it. The ref Commands call it after a render commit, so it schedules a commit of its
+   * own on a microtask.
+   */
+  request(request: Request): void
   /** The node with `id`, while it's alive. For tests. */
   node(id: number): RuneNode | undefined
 }
@@ -93,6 +105,8 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
   const nodes = new Map<number, RuneNode>()
   const dirty = new Set<RuneNode>()
   const dropped = new Set<number>()
+  let requests: Array<Request> = []
+  let commitQueued = false
 
   const root = new RuneNode(0, "root", { _tag: "Root" })
   nodes.set(0, root)
@@ -141,7 +155,8 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
       style: node.style,
       props: node.kind._tag === "Registered" ? node.props : null,
       on: node.on,
-      children: node.children.map(c => c.id)
+      children: node.children.map(c => c.id),
+      rev: node.rev
     }
     if (node.key !== undefined) rec.key = node.key
     if (node.text !== undefined) rec.text = node.text
@@ -150,7 +165,8 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
 
   const host: Renderer.Host<RuneNode> = {
     elements: ["rune"],
-    // Kit toggles and sliders show what the Model says; @effect/ui re-sets these every flush.
+    // Toggles, sliders and text fields show what the Model says; @effect/ui re-sets these
+    // every flush, and after an event whose update did not follow the edit.
     controlled: new Set(["checked", "value"]),
     runsMounts: true,
     createElement(tag) {
@@ -248,18 +264,34 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
         return
       }
       replyTo = event.id
+      // An edit of a controlled input: the next record of this node answers it, whatever the
+      // Model makes of the edit (section 4.3), so it goes out even when nothing else changed.
+      if (event.rev > node.rev) {
+        node.rev = event.rev
+        touch(node)
+      }
       // Unit payloads (a press) arrive as null.
       node.dispatch(event.name, handler, event.payload === null ? undefined : event.payload)
     },
+    request(request) {
+      requests.push(request)
+      if (commitQueued) return
+      commitQueued = true
+      queueMicrotask(() => {
+        commitQueued = false
+        adapter.commit()
+      })
+    },
     commit() {
-      if (dirty.size === 0 && dropped.size === 0) return
+      if (dirty.size === 0 && dropped.size === 0 && requests.length === 0) return
       const upsert: Array<NodeRecord> = []
       for (const node of dirty) {
         node.sent = true
         upsert.push(record(node))
       }
       const motion: Motion = { _tag: "Default" }
-      const commit: Commit = { seq: ++seq, upsert, drop: [...dropped], motion }
+      const commit: Commit = { seq: ++seq, upsert, drop: [...dropped], motion, requests }
+      requests = []
       if (replyTo !== undefined) commit.repliesTo = replyTo
       dirty.clear()
       dropped.clear()

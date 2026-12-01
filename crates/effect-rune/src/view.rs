@@ -2,16 +2,19 @@
 //! `El`s with one `rune::memo` per node.
 
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Cx, El, Tx, col, memo, row, spacer, text};
+use rune::{Cx, El, TextEdit, Tx, col, memo, row, spacer, text};
 use rune_kit::Kit;
 
 use crate::events::EventSender;
-use crate::protocol::{Commit, Hello, Kind, Motion, NodeId, NodeRecord, PROTOCOL_VERSION, ROOT};
+use crate::protocol::{
+    Commit, Hello, Kind, Motion, NodeId, NodeRecord, PROTOCOL_VERSION, ROOT, Request,
+};
 use crate::registry::{NodeCx, Registry};
-use crate::style::{apply_style, text_color, text_font};
+use crate::style::{apply_style, apply_text};
 use crate::{HOLD_FRAME, Outbound};
 
 /// Where a surface is in its life.
@@ -22,6 +25,14 @@ pub enum Status {
     Running,
     /// The script failed, or spoke another protocol version: the view shows this message.
     Failed(String),
+}
+
+/// A text input's local state: what the user sees, and how many edits they have made.
+#[derive(Default)]
+struct Input {
+    edit: TextEdit,
+    /// Bumped per edit sent to JS; a commit's `rev` below it is stale for the text.
+    rev: u32,
 }
 
 struct Node {
@@ -36,8 +47,10 @@ struct Node {
 pub struct EffectView<S> {
     nodes: HashMap<NodeId, Node>,
     parents: HashMap<NodeId, NodeId>,
+    inputs: HashMap<NodeId, Input>,
     events: Option<EventSender>,
     registry: Rc<Registry<S>>,
+    lens: fn(&mut S) -> &mut EffectView<S>,
     theme: fn(bool) -> Kit,
     surface: u32,
     status: Status,
@@ -48,12 +61,16 @@ pub struct EffectView<S> {
 
 impl<S: 'static> EffectView<S> {
     /// An empty view building registered kinds from `registry`, themed with `Kit::neutral`.
-    pub fn new(registry: Registry<S>) -> Self {
+    /// `lens` finds this view in the app's state, for handlers that keep node-local state there
+    /// (a text field's `TextEdit`).
+    pub fn new(registry: Registry<S>, lens: fn(&mut S) -> &mut EffectView<S>) -> Self {
         EffectView {
             nodes: HashMap::new(),
             parents: HashMap::new(),
+            inputs: HashMap::new(),
             events: None,
             registry: Rc::new(registry),
+            lens,
             theme: Kit::neutral,
             surface: 0,
             status: Status::Waiting,
@@ -102,6 +119,39 @@ impl<S: 'static> EffectView<S> {
         self.nodes.is_empty()
     }
 
+    /// The text a text input node shows, and its input revision.
+    pub fn input(&self, id: NodeId) -> Option<(&TextEdit, u32)> {
+        self.inputs.get(&id).map(|i| (&i.edit, i.rev))
+    }
+
+    /// The `TextEdit` of input node `id`, which Rune edits through `TextInput::on_edit`. A
+    /// handler that outlives its node gets a detached one, dropped at the next commit.
+    pub fn edit_mut(&mut self, id: NodeId) -> &mut TextEdit {
+        &mut self.inputs.entry(id).or_default().edit
+    }
+
+    /// The user changed input node `id`'s text: bump its revision and send `change` with the
+    /// text, holding the frame for the reply. Does nothing when JS does not listen, which leaves
+    /// the revision alone so JS's values keep applying.
+    pub fn text_changed(&mut self, id: NodeId, tx: &mut Tx) {
+        let listens = self
+            .nodes
+            .get(&id)
+            .is_some_and(|n| n.on.iter().any(|e| e == "change"));
+        let (true, Some(events), Some(input)) = (listens, &self.events, self.inputs.get_mut(&id))
+        else {
+            return;
+        };
+        input.rev += 1;
+        events.send_rev(
+            id,
+            "change",
+            serde_json::Value::String(input.edit.text.clone()),
+            input.rev,
+        );
+        tx.hold_frame(HOLD_FRAME);
+    }
+
     /// Installs where events go. The runtime's first `update` calls this.
     pub fn connect(&mut self, events: EventSender) {
         self.events = Some(events);
@@ -136,7 +186,8 @@ impl<S: 'static> EffectView<S> {
     }
 
     /// Applies a commit: replaces records, removes dropped ones, bumps the versions of changed
-    /// nodes and their ancestors, and sets the commit's motion on `tx`.
+    /// nodes and their ancestors, reconciles text inputs with their controlled values, carries
+    /// out focus and scroll requests and sets the commit's motion on `tx`.
     pub fn apply(&mut self, c: Commit, tx: &mut Tx) {
         if matches!(self.status, Status::Failed(_)) {
             return;
@@ -149,6 +200,7 @@ impl<S: 'static> EffectView<S> {
         for id in &c.drop {
             self.nodes.remove(id);
             self.parents.remove(id);
+            self.inputs.remove(id);
         }
         let mut changed = Vec::with_capacity(c.upsert.len());
         for rec in c.upsert {
@@ -161,6 +213,16 @@ impl<S: 'static> EffectView<S> {
             };
             let on: Arc<[String]> = rec.on.clone().into();
             changed.push(rec.id);
+            if let Kind::Registered { name } = &rec.kind
+                && self.registry.get(name).is_some_and(|r| r.is_input())
+            {
+                let value = rec
+                    .props
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                reconcile(self.inputs.entry(rec.id).or_default(), value, rec.rev);
+            }
             self.nodes.insert(
                 rec.id,
                 Node {
@@ -185,10 +247,48 @@ impl<S: 'static> EffectView<S> {
             }
         }
 
+        // Handlers that outlived their node may have made detached inputs.
+        if self.inputs.len() > self.nodes.len() {
+            let nodes = &self.nodes;
+            self.inputs.retain(|id, _| nodes.contains_key(id));
+        }
+
+        for r in &c.requests {
+            self.request(r, tx);
+        }
+
         match c.motion {
             Motion::Default => {}
             Motion::Instant => tx.instant(),
             Motion::Animated => tx.animated(),
+        }
+    }
+
+    /// Carries out one request through `tx`. Requests for nodes not in the tree are dropped.
+    fn request(&self, r: &Request, tx: &mut Tx) {
+        let key = |node: &NodeId| self.nodes.get(node).map(|n| n.key.to_string());
+        match r {
+            Request::Focus { node, ring } => {
+                if let Some(k) = key(node) {
+                    tx.focus(k, *ring);
+                }
+            }
+            Request::Blur => tx.blur(),
+            Request::ScrollIntoView { node } => {
+                if let Some(k) = key(node) {
+                    tx.scroll_into_view(k);
+                }
+            }
+            Request::ScrollCenter { node } => {
+                if let Some(k) = key(node) {
+                    tx.scroll_center(k);
+                }
+            }
+            Request::ScrollToBottom { node } => {
+                if let Some(k) = key(node) {
+                    tx.scroll_to_bottom(k);
+                }
+            }
         }
     }
 
@@ -202,12 +302,37 @@ impl<S: 'static> EffectView<S> {
     pub fn build_root(&self, kit: &Kit) -> El {
         match &self.status {
             Status::Failed(msg) => error_card("The Effect script failed", msg, kit),
-            _ if self.nodes.contains_key(&ROOT) => self.build(ROOT, kit),
+            _ if self.nodes.contains_key(&ROOT) => {
+                let b = Build {
+                    kit,
+                    edits: self.edit_versions(),
+                };
+                self.build(ROOT, &b)
+            }
             _ => col().w_full().h_full(),
         }
     }
 
-    fn build(&self, id: NodeId, kit: &Kit) -> El {
+    /// Rune edits a field's `TextEdit` in place, without a commit, so the memos above a text
+    /// input must also change with its text, selection and focus: each input's hash, summed
+    /// into every ancestor.
+    fn edit_versions(&self) -> HashMap<NodeId, u64> {
+        let mut out = HashMap::new();
+        let hasher = std::collections::hash_map::RandomState::new();
+        for (&id, input) in &self.inputs {
+            let h = hasher.hash_one(&input.edit);
+            let mut at = id;
+            while let Some(&p) = self.parents.get(&at) {
+                let v: &mut u64 = out.entry(p).or_default();
+                *v = v.wrapping_add(h);
+                at = p;
+            }
+        }
+        out
+    }
+
+    fn build(&self, id: NodeId, b: &Build<'_>) -> El {
+        let kit = b.kit;
         let Some(n) = self.nodes.get(&id) else {
             return error_card("Missing node", &format!("node {id} was never sent"), kit);
         };
@@ -215,25 +340,27 @@ impl<S: 'static> EffectView<S> {
         // `{key}-field`), which a memo would replace, so registered nodes build each time their
         // parent does. They are leaves or cheap wrappers; their children still memo below.
         if matches!(n.rec.kind, Kind::Registered { .. }) {
-            return self.build_node(n, kit);
+            return self.build_node(n, b);
         }
-        let version = (n.version, self.events.is_some());
+        let edits = b.edits.get(&id).copied().unwrap_or(0);
+        let version = (n.version, self.events.is_some(), edits);
         // The memo id is the subtree root's Rune key; memos nest, so ids are scoped by parent.
-        memo(n.key.to_string(), version, || self.build_node(n, kit))
+        memo(n.key.to_string(), version, || self.build_node(n, b))
     }
 
-    fn children(&self, n: &Node, kit: &Kit) -> Vec<El> {
-        n.rec.children.iter().map(|&c| self.build(c, kit)).collect()
+    fn children(&self, n: &Node, b: &Build<'_>) -> Vec<El> {
+        n.rec.children.iter().map(|&c| self.build(c, b)).collect()
     }
 
-    fn build_node(&self, n: &Node, kit: &Kit) -> El {
+    fn build_node(&self, n: &Node, b: &Build<'_>) -> El {
+        let kit = b.kit;
         let r = &n.rec;
         match &r.kind {
             Kind::Root => apply_style(col().w_full().h_full().fill(kit.c.page), &r.style, kit)
-                .children(self.children(n, kit)),
-            Kind::Row => apply_style(row(), &r.style, kit).children(self.children(n, kit)),
-            Kind::Col => apply_style(col(), &r.style, kit).children(self.children(n, kit)),
-            Kind::Box => apply_style(rune::el(), &r.style, kit).children(self.children(n, kit)),
+                .children(self.children(n, b)),
+            Kind::Row => apply_style(row(), &r.style, kit).children(self.children(n, b)),
+            Kind::Col => apply_style(col(), &r.style, kit).children(self.children(n, b)),
+            Kind::Box => apply_style(rune::el(), &r.style, kit).children(self.children(n, b)),
             Kind::Spacer => apply_style(spacer(), &r.style, kit),
             Kind::Text => {
                 // A text node, or a text element whose text children are joined.
@@ -245,26 +372,20 @@ impl<S: 'static> EffectView<S> {
                         .filter_map(|c| self.nodes.get(c)?.rec.text.as_deref())
                         .collect(),
                 };
-                let t = text(content)
-                    .font(text_font(&r.style, kit))
-                    .color(text_color(&r.style, kit));
-                let t = match r.style.lines {
-                    Some(l) => t.max_lines(l as usize),
-                    None => t,
-                };
-                apply_style(t, &r.style, kit)
+                apply_style(apply_text(text(content), &r.style, kit), &r.style, kit)
             }
-            Kind::Registered { name } => self.build_registered(n, name, kit),
+            Kind::Registered { name } => self.build_registered(n, name, b),
         }
     }
 
-    fn build_registered(&self, n: &Node, name: &str, kit: &Kit) -> El {
+    fn build_registered(&self, n: &Node, name: &str, b: &Build<'_>) -> El {
+        let kit = b.kit;
         let r = &n.rec;
         let Some(reg) = self.registry.get(name) else {
             return error_card("Unknown view", name, kit);
         };
         let children = if reg.is_container() {
-            self.children(n, kit)
+            self.children(n, b)
         } else {
             Vec::new()
         };
@@ -274,6 +395,8 @@ impl<S: 'static> EffectView<S> {
             on: n.on.clone(),
             sender: self.events.clone(),
             kit,
+            edit: self.inputs.get(&r.id).map(|i| &i.edit),
+            lens: self.lens,
         };
         match reg.build(&r.props, &cx, children) {
             // A registration that keyed its root keeps that key; otherwise the node's
@@ -301,12 +424,46 @@ impl<S: 'static> EffectView<S> {
     }
 }
 
-fn error_card(title: &str, detail: &str, kit: &Kit) -> El {
+/// What `build` passes down: the Kit, and each node's share of its text inputs' state.
+struct Build<'a> {
+    kit: &'a Kit,
+    edits: HashMap<NodeId, u64>,
+}
+
+/// Takes JS's `value` for a text input if it answers the latest edit (`rev` at least the
+/// input's); otherwise a newer `change` is on its way and JS will answer that one (section
+/// 4.3). A taken value that differs from the text (JS rejected or reformatted the edit)
+/// replaces it, keeping the selection clamped into the new text (a caret at the end stays at
+/// the end). Mid-composition the text stays
+/// the input method's; the `change` that ends composition is answered again.
+fn reconcile(input: &mut Input, value: &str, rev: u32) {
+    if rev < input.rev {
+        return;
+    }
+    input.rev = rev;
+    if input.edit.text == value || input.edit.is_composing() {
+        return;
+    }
+    let (anchor, focus) = (input.edit.anchor, input.edit.focus);
+    // A caret at the end stays at the end (where `replace_text` puts it).
+    let at_end = anchor == focus && focus == input.edit.text.len();
+    input.edit.replace_text(value);
+    if !at_end {
+        input.edit.set_selection(anchor, focus);
+    }
+}
+
+/// The card a failure renders in place of what it broke: a title in the danger color and the
+/// message (and stack) in mono, selectable so it can be copied. The surface shows one when the
+/// script fails; nodes show one for bad props or an unknown view; `kit.errorCard` shows one from
+/// JS (a component's fallback).
+pub fn error_card(title: &str, detail: &str, kit: &Kit) -> El {
     col()
         .padding(12.0)
         .gap(6.0)
-        .radius(8.0)
-        .fill(kit.c.layer_01)
+        .radius(kit.radius.lg)
+        .fill(kit.c.danger.bg)
+        .border(1.0, kit.c.danger.border)
         .child(
             text(title.to_owned())
                 .font(kit.ty.ui_medium)
@@ -314,8 +471,9 @@ fn error_card(title: &str, detail: &str, kit: &Kit) -> El {
         )
         .child(
             text(detail.to_owned())
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
+                .font(kit.ty.mono)
+                .color(kit.c.text_base)
+                .selectable(true)
                 .wrap(),
         )
 }

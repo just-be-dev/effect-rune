@@ -28,13 +28,24 @@ impl EventSender {
 
     /// Numbers and sends one event; returns its id.
     pub fn send(&self, node: NodeId, name: &str, payload: serde_json::Value) -> EventId {
+        self.send_rev(node, name, payload, 0)
+    }
+
+    /// [`send`](Self::send) for an edit of a controlled input, carrying its revision.
+    pub fn send_rev(
+        &self,
+        node: NodeId,
+        name: &str,
+        payload: serde_json::Value,
+        rev: u32,
+    ) -> EventId {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         (self.send)(Event {
             id,
             node,
             name: name.to_owned(),
             payload,
-            rev: 0,
+            rev,
         });
         id
     }

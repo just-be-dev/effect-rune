@@ -1,9 +1,12 @@
 //! Decoding [`Style`] onto `El` builders (docs/DESIGN.md section 4.4).
 
-use rune::{Color, El, TextStyle};
+use rune::{Color, El, ScrollSpec, TextStyle};
 use rune_kit::Kit;
 
-use crate::protocol::{Align, Justify, Size, Style, Weight};
+use crate::protocol::{
+    Align, Cursor, Elevation, Font, Justify, Radius, RadiusToken, Scroll, Size, Style, TextAlign,
+    Weight,
+};
 
 /// Resolves a color prop: `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, a short token (`"text"`,
 /// `"muted"`, `"accent"`, `"card"`, …) or any `Palette` field name (`"layer_02"`,
@@ -92,7 +95,7 @@ fn color(name: &str, kit: &Kit) -> Option<Color> {
 }
 
 /// Applies the layout and paint props of `s` to `el`. Text props are separate
-/// ([`text_font`], [`text_color`]): only text elements take them.
+/// ([`text_font`], [`text_color`], [`apply_text`]): only text elements take them.
 pub fn apply_style(mut el: El, s: &Style, kit: &Kit) -> El {
     if let Some(w) = &s.w {
         el = match w {
@@ -121,9 +124,13 @@ pub fn apply_style(mut el: El, s: &Style, kit: &Kit) -> El {
     }
     num!(
         min_w => min_w, max_w => max_w, min_h => min_h, max_h => max_h, grow => grow,
+        aspect => aspect_ratio,
         pad => padding, px => px, py => py, pt => pt, pr => pr, pb => pb, pl => pl,
-        gap => gap, radius => radius, opacity => opacity, press_scale => press_scale,
+        gap => gap, opacity => opacity, press_scale => press_scale,
     );
+    if s.shrink == Some(true) {
+        el = el.shrink();
+    }
     if let Some(a) = s.align {
         el = match a {
             Align::Start => el.items_start(),
@@ -145,13 +152,141 @@ pub fn apply_style(mut el: El, s: &Style, kit: &Kit) -> El {
     if s.wrap == Some(true) {
         el = el.flex_wrap();
     }
+    if let Some(axes) = s.scroll {
+        el = match axes {
+            Scroll::Y => el.scroll(ScrollSpec {
+                stick_bottom: s.stick_bottom == Some(true),
+            }),
+            Scroll::X => el.scroll_x(),
+            Scroll::Xy => el.scroll_xy(),
+        };
+    }
     if let Some(c) = s.fill.as_deref().and_then(|n| color(n, kit)) {
         el = el.fill(c);
+    }
+    let radius = s.radius.as_ref().map(|r| radius_of(r, kit));
+    if let Some(r) = radius {
+        el = el.radius(r);
+    }
+    if let Some(w) = s.border {
+        let c = s
+            .border_color
+            .as_deref()
+            .and_then(|n| color(n, kit))
+            .unwrap_or(kit.c.border_base);
+        el = el.border(w, c);
+    }
+    if let Some(e) = s.shadow {
+        let layers = match e {
+            Elevation::Raised => &kit.elevation.raised,
+            Elevation::Floating => &kit.elevation.floating,
+            Elevation::Overlay => &kit.elevation.overlay,
+            Elevation::Md => &kit.elevation.md,
+        };
+        for &layer in layers {
+            el = el.box_shadow(layer);
+        }
+    }
+    if s.clip == Some(true) {
+        el = el.clip_rounded(radius.unwrap_or(0.0));
+    }
+    if let Some(c) = s.cursor {
+        el = el.cursor(match c {
+            Cursor::Default => rune::Cursor::Default,
+            Cursor::Pointer => rune::Cursor::Pointer,
+            Cursor::Text => rune::Cursor::Text,
+            Cursor::Grab => rune::Cursor::Grab,
+            Cursor::Grabbing => rune::Cursor::Grabbing,
+            Cursor::NotAllowed => rune::Cursor::NotAllowed,
+            Cursor::Move => rune::Cursor::Move,
+        });
     }
     if let Some(l) = &s.label {
         el = el.label(l.clone());
     }
+    if let Some(r) = s.role.as_deref() {
+        match role(r) {
+            Some(r) => el = el.role(r),
+            None => eprintln!("effect-rune: unknown role {r:?}"),
+        }
+    }
+    if let Some(h) = &s.help {
+        el = el.help(h.clone());
+    }
     el
+}
+
+/// A radius in points: Kit's token, or `full` (rounds the shorter side completely).
+pub(crate) fn radius_of(r: &Radius, kit: &Kit) -> f32 {
+    match r {
+        Radius::Points(p) => *p,
+        Radius::Token(t) => match t {
+            RadiusToken::Xs => kit.radius.xs,
+            RadiusToken::Sm => kit.radius.sm,
+            RadiusToken::Md => kit.radius.md,
+            RadiusToken::Lg => kit.radius.lg,
+            RadiusToken::Xl => kit.radius.xl,
+            RadiusToken::Full => 9999.0,
+        },
+    }
+}
+
+/// `El::role` takes a `&'static str`: the roles Rune's accessibility tree knows.
+fn role(name: &str) -> Option<&'static str> {
+    const ROLES: &[&str] = &[
+        "none",
+        "group",
+        "region",
+        "button",
+        "link",
+        "switch",
+        "checkbox",
+        "radio",
+        "tab",
+        "tablist",
+        "tabpanel",
+        "list",
+        "listitem",
+        "heading",
+        "img",
+        "status",
+        "timer",
+        "alert",
+        "slider",
+        "spinbutton",
+        "textbox",
+        "progressbar",
+        "dialog",
+        "combobox",
+        "tooltip",
+        "menu",
+        "menuitem",
+        "presentation",
+        "article",
+        "navigation",
+        "main",
+        "complementary",
+        "contentinfo",
+        "banner",
+        "search",
+        "form",
+        "document",
+        "log",
+        "note",
+        "separator",
+        "toolbar",
+        "table",
+        "row",
+        "cell",
+        "columnheader",
+        "rowheader",
+        "grid",
+        "tree",
+        "treeitem",
+        "option",
+        "listbox",
+    ];
+    ROLES.iter().copied().find(|r| *r == name)
 }
 
 /// `"full"` → 1, `"40%"` → 0.4.
@@ -163,10 +298,25 @@ fn frac(r: &str) -> Option<f32> {
     Some(pct / 100.0)
 }
 
-/// The text style for a text element: Kit's UI style with `size` and `weight` laid over.
+/// The text style for a text element: the Kit type token in `font` (default `ui`), with `size`
+/// and `weight` laid over.
 pub(crate) fn text_font(s: &Style, kit: &Kit) -> TextStyle {
-    let mut f = kit.ty.ui;
+    let t = &kit.ty;
+    let mut f = match s.font.unwrap_or(Font::Ui) {
+        Font::Ui => t.ui,
+        Font::UiMedium => t.ui_medium,
+        Font::UiCompact => t.ui_compact,
+        Font::Small => t.small,
+        Font::SmallMedium => t.small_medium,
+        Font::Body => t.body,
+        Font::BodyMedium => t.body_medium,
+        Font::Mono => t.mono,
+    };
     if let Some(size) = s.size {
+        // Keep the token's leading in proportion.
+        if f.size > 0.0 && f.line_height > 0.0 {
+            f.line_height *= size / f.size;
+        }
         f.size = size;
     }
     if let Some(w) = s.weight {
@@ -185,6 +335,28 @@ pub(crate) fn text_color(s: &Style, kit: &Kit) -> Color {
         .as_deref()
         .and_then(|n| color(n, kit))
         .unwrap_or(kit.c.text_base)
+}
+
+/// The text-only props: font, color, line limit, alignment, truncation, selection.
+pub(crate) fn apply_text(mut t: El, s: &Style, kit: &Kit) -> El {
+    t = t.font(text_font(s, kit)).color(text_color(s, kit));
+    if let Some(l) = s.lines {
+        t = t.max_lines(l as usize);
+    }
+    if let Some(a) = s.text_align {
+        t = t.align(match a {
+            TextAlign::Start => rune::Align::Start,
+            TextAlign::Center => rune::Align::Center,
+            TextAlign::End => rune::Align::End,
+        });
+    }
+    if s.truncate == Some(true) {
+        t = t.truncate();
+    }
+    if let Some(on) = s.selectable {
+        t = t.selectable(on);
+    }
+    t
 }
 
 #[cfg(test)]

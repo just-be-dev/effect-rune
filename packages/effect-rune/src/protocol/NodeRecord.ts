@@ -21,4 +21,10 @@ props: unknown,
 /**
  * The events JS listens to on this node (`"press"`, `"change"`, …).
  */
-on: Array<string>, children: Array<number>, };
+on: Array<string>, children: Array<number>, 
+/**
+ * For controlled inputs: the latest input revision JS had seen from this node when it
+ * wrote the record (section 4.3). A record whose `rev` is behind the UI thread's does not
+ * overwrite what the user typed since. 0 for nodes that never sent one.
+ */
+rev: number, };

@@ -14,12 +14,29 @@ import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
 import type * as Scope from "effect/Scope"
 import { type Adapter, makeAdapter, type Transport } from "./adapter.ts"
+import { RuneHost } from "./command.ts"
 import type { Commit, Event, Hello } from "./protocol/index.ts"
 import type { Elements } from "./vocabulary.ts"
 
 export { ADAPTER_VERSION, type Adapter, makeAdapter, PROTOCOL_VERSION, RuneNode, type Transport } from "./adapter.ts"
 export type * from "./protocol/index.ts"
-export { component, type Control, type Elements, type Kit, Layout, Leaf, vocabulary } from "./vocabulary.ts"
+export * as RuneCommand from "./command.ts"
+export { RuneHost } from "./command.ts"
+export {
+  component,
+  type ContainerControl,
+  type Control,
+  defineRuneContainer,
+  defineRuneView,
+  type Elements,
+  type Kit,
+  Layout,
+  Leaf,
+  type RuneContainer,
+  type RuneView,
+  type RuneViewOptions,
+  vocabulary
+} from "./vocabulary.ts"
 
 /** A root component: no requirements beyond what `RuneApp` provides. */
 export type Root<Props> = Component.Members<
@@ -42,11 +59,14 @@ export const mount = <Props>(adapter: Adapter, root: Root<Props>, props: NoInfer
     adapter.hello()
     return Renderer.mount(root, props, adapter.root, {
       fallback: (failure, h) =>
-        h.text.style({ color: "#e5484d" }).children(
-          `${root.definition.name} failed\n${Cause.pretty(failure.cause)}`
-        )
+        h.kit.errorCard
+          .prop("title", `${root.definition.name} failed`)
+          .prop("message", Cause.pretty(failure.cause))
     })
-  }).pipe(Effect.provideService(Renderer.Renderer, { host: adapter.host }))
+  }).pipe(
+    Effect.provideService(Renderer.Renderer, { host: adapter.host }),
+    Effect.provideService(RuneHost, { request: r => adapter.request(r) })
+  )
 
 /** The globals `effect-rune-js`'s prelude installs. */
 export interface NativeBridge {

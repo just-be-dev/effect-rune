@@ -21,7 +21,7 @@ pub struct State {
 impl State {
     pub fn new() -> Self {
         State {
-            fx: EffectView::new(Registry::kit()),
+            fx: EffectView::new(Registry::kit(), |s: &mut State| &mut s.fx),
             js: None,
         }
     }

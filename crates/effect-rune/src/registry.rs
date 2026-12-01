@@ -4,31 +4,69 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use rune::El;
+use rune::{El, TextEdit, Tx};
 use rune_kit::Kit;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::EffectView;
 use crate::events::{Emit, EventSender};
 use crate::protocol::NodeId;
 
 /// What a registration's builder gets besides its props.
-pub(crate) struct NodeCx<'a> {
+pub(crate) struct NodeCx<'a, S> {
     pub node: NodeId,
     pub key: Arc<str>,
     pub on: Arc<[String]>,
     pub sender: Option<EventSender>,
     pub kit: &'a Kit,
+    /// The node's text, for input registrations.
+    pub edit: Option<&'a TextEdit>,
+    pub lens: fn(&mut S) -> &mut EffectView<S>,
 }
 
-type Build = dyn Fn(&serde_json::Value, &NodeCx<'_>, Vec<El>) -> Result<El, String>;
+type Build<S> = dyn Fn(&serde_json::Value, &NodeCx<'_, S>, Vec<El>) -> Result<El, String>;
+
+/// A text input registration's handle on its node's text (docs/DESIGN.md section 4.3).
+///
+/// The `TextEdit` lives in the [`EffectView`], so typing never waits for JS. Bind the field with
+/// [`access`](Self::access) (`TextInput::on_edit`) and report edits with
+/// [`on_change`](Self::on_change) (`TextInput::on_change`): each edit bumps the node's input
+/// revision and sends `change` with the text. A commit only overwrites the text when it answers
+/// the latest revision, so a late reply never undoes newer typing.
+pub struct TextState<'a, S> {
+    edit: &'a TextEdit,
+    node: NodeId,
+    lens: fn(&mut S) -> &mut EffectView<S>,
+}
+
+impl<'a, S: 'static> TextState<'a, S> {
+    /// The text and selection to build the field from.
+    pub fn edit(&self) -> &'a TextEdit {
+        self.edit
+    }
+
+    /// Where Rune reads and writes the field's `TextEdit` (`on_edit`).
+    pub fn access(&self) -> impl for<'b> Fn(&'b mut S) -> &'b mut TextEdit + Copy + 'static {
+        let (lens, node) = (self.lens, self.node);
+        rune::edit_access(move |s: &mut S| lens(s).edit_mut(node))
+    }
+
+    /// The handler for "the text changed" (`on_change`): bumps the revision and sends
+    /// `change` with the text, when JS listens.
+    pub fn on_change(&self) -> impl Fn(&mut S, &mut Tx) + Copy + 'static {
+        let (lens, node) = (self.lens, self.node);
+        move |s: &mut S, tx: &mut Tx| lens(s).text_changed(node, tx)
+    }
+}
 
 /// A native view JS can render by name. Built-in Kit controls and an app's own views use the
 /// same API (docs/DESIGN.md section 5).
 pub struct Registration<S> {
     name: String,
     container: bool,
-    build: Box<Build>,
+    input: bool,
+    build: Box<Build<S>>,
     _state: PhantomData<fn(&mut S)>,
 }
 
@@ -46,6 +84,7 @@ impl<S: 'static> Registration<S> {
         Registration {
             name: name.into(),
             container: false,
+            input: false,
             build: Box::new(move |props, cx, _children| {
                 let p: P = decode(props)?;
                 Ok(build(&p, emit(cx), cx.kit))
@@ -66,9 +105,42 @@ impl<S: 'static> Registration<S> {
         Registration {
             name: name.into(),
             container: true,
+            input: false,
             build: Box::new(move |props, cx, children| {
                 let p: P = decode(props)?;
                 Ok(build(&p, emit(cx), cx.kit, children))
+            }),
+            _state: PhantomData,
+        }
+    }
+
+    /// A text input: a leaf whose props carry a controlled `value: string`. The view keeps the
+    /// node's `TextEdit` and reconciles it with `value` by input revision (section 4.3);
+    /// `build` gets a [`TextState`] to bind the field to it.
+    pub fn text_input<P, E>(
+        name: impl Into<String>,
+        build: impl Fn(&P, TextState<'_, S>, Emit<E>, &Kit) -> El + 'static,
+    ) -> Self
+    where
+        P: DeserializeOwned + 'static,
+        E: Serialize + 'static,
+    {
+        Registration {
+            name: name.into(),
+            container: false,
+            input: true,
+            build: Box::new(move |props, cx, _children| {
+                let p: P = decode(props)?;
+                let empty = TextEdit::default();
+                let state = TextState {
+                    edit: cx.edit.unwrap_or(&empty),
+                    node: cx.node,
+                    lens: cx.lens,
+                };
+                // `empty` only stands in before the first apply; the edit the field builds from
+                // is cloned by the builder, so the borrow ends here.
+                let el = build(&p, state, emit(cx), cx.kit);
+                Ok(el)
             }),
             _state: PhantomData,
         }
@@ -83,17 +155,22 @@ impl<S: 'static> Registration<S> {
         self.container
     }
 
+    /// Whether the view is a text input with a controlled `value`.
+    pub fn is_input(&self) -> bool {
+        self.input
+    }
+
     pub(crate) fn build(
         &self,
         props: &serde_json::Value,
-        cx: &NodeCx<'_>,
+        cx: &NodeCx<'_, S>,
         children: Vec<El>,
     ) -> Result<El, String> {
         (self.build)(props, cx, children)
     }
 }
 
-fn emit<E: Serialize>(cx: &NodeCx<'_>) -> Emit<E> {
+fn emit<E: Serialize, S>(cx: &NodeCx<'_, S>) -> Emit<E> {
     Emit::new(cx.node, cx.key.clone(), cx.on.clone(), cx.sender.clone())
 }
 
@@ -131,7 +208,8 @@ impl<S: 'static> Registry<S> {
         Self::default()
     }
 
-    /// The built-in Kit controls (`kit.button`, `kit.toggle`, `kit.slider`).
+    /// The built-in Kit controls (`kit.button`, `kit.toggle`, `kit.slider`, `kit.textField`,
+    /// `kit.errorCard`).
     pub fn kit() -> Self {
         crate::kit::registrations()
             .into_iter()

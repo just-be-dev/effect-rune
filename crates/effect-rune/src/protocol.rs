@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 /// Bumped on any change to these types. A host that receives a [`Hello`] with another version
 /// renders an error card naming both instead of applying commits it may misread.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A node allocated by the adapter. `0` is the surface's root.
 pub type NodeId = u32;
@@ -46,6 +46,30 @@ pub struct Commit {
     /// The input event that caused this commit, if any.
     #[serde(default)]
     pub replies_to: Option<EventId>,
+    /// Focus and scroll requests, carried out through `Tx` after the commit is applied.
+    #[serde(default)]
+    pub requests: Vec<Request>,
+}
+
+/// Something a commit asks Rune to do once it is applied (section 4.1): `Tx::focus`,
+/// `Tx::blur`, `Tx::scroll_into_view`, `Tx::scroll_center`, `Tx::scroll_to_bottom`. Nodes are
+/// addressed by id; the host turns them into their Rune keys. A request for a node the host does
+/// not have is dropped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "_tag")]
+#[ts(export)]
+pub enum Request {
+    /// Focuses the node (a text field's editor, or its first focusable descendant), with the
+    /// focus ring when `ring`.
+    Focus { node: NodeId, ring: bool },
+    /// Drops keyboard focus.
+    Blur,
+    /// Scrolls the nearest viewports just far enough to show the node.
+    ScrollIntoView { node: NodeId },
+    /// Scrolls the node to the vertical centre of its viewport.
+    ScrollCenter { node: NodeId },
+    /// Scrolls the node's viewport (the node itself, or the one containing it) to its end.
+    ScrollToBottom { node: NodeId },
 }
 
 /// What a node is.
@@ -91,6 +115,11 @@ pub struct NodeRecord {
     pub on: Vec<String>,
     #[serde(default)]
     pub children: Vec<NodeId>,
+    /// For controlled inputs: the latest input revision JS had seen from this node when it
+    /// wrote the record (section 4.3). A record whose `rev` is behind the UI thread's does not
+    /// overwrite what the user typed since. 0 for nodes that never sent one.
+    #[serde(default)]
+    pub rev: u32,
 }
 
 /// UI thread → JS.
@@ -103,7 +132,8 @@ pub struct Event {
     pub name: String,
     #[ts(type = "unknown")]
     pub payload: serde_json::Value,
-    /// Input revision, for controlled values (section 4.3; always 0 until M2's text fields).
+    /// Input revision, for controlled values (section 4.3): a text field bumps it per edit;
+    /// 0 for events that carry no value to reconcile.
     pub rev: u32,
 }
 
@@ -163,14 +193,98 @@ pub enum Weight {
     Bold,
 }
 
+/// A corner radius: points, or a Kit radius token.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export)]
+pub enum Radius {
+    Points(f32),
+    Token(RadiusToken),
+}
+
+/// `Kit::radius` by name; `full` rounds the shorter side completely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum RadiusToken {
+    Xs,
+    Sm,
+    Md,
+    Lg,
+    Xl,
+    Full,
+}
+
+/// `Kit::elevation` by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum Elevation {
+    Raised,
+    Floating,
+    Overlay,
+    Md,
+}
+
+/// `Kit::ty` by name: the text style a text element starts from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum Font {
+    Ui,
+    UiMedium,
+    UiCompact,
+    Small,
+    SmallMedium,
+    Body,
+    BodyMedium,
+    Mono,
+}
+
+/// Horizontal alignment of text inside its box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum TextAlign {
+    Start,
+    Center,
+    End,
+}
+
+/// Which axes a container scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Scroll {
+    Y,
+    X,
+    Xy,
+}
+
+/// The pointer cursor over an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum Cursor {
+    Default,
+    Pointer,
+    Text,
+    Grab,
+    Grabbing,
+    NotAllowed,
+    Move,
+}
+
 /// Typed layout and paint props, named as rune-luau's `@rune/ui` names them (section 4.4).
 ///
-/// M1 carries the subset below; M2 completes the table. Colors are Kit palette tokens
-/// (`"text"`, `"muted"`, `"accent"`, `"card"`, …) or `"#rrggbb"` / `"#rrggbbaa"`.
+/// Colors are Kit palette tokens (`"text"`, `"muted"`, `"accent"`, `"card"`, any `Palette`
+/// field name) or `"#rrggbb"` / `"#rrggbbaa"`; radii, shadows and fonts take Kit tokens too, so
+/// a theme restyles a TS UI with no TS change.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default, rename_all = "camelCase")]
 #[ts(export, optional_fields)]
 pub struct Style {
+    // Size
     pub w: Option<Size>,
     pub h: Option<Size>,
     pub min_w: Option<f32>,
@@ -178,6 +292,11 @@ pub struct Style {
     pub min_h: Option<f32>,
     pub max_h: Option<f32>,
     pub grow: Option<f32>,
+    /// Lets the element shrink below its content size along the parent's main axis.
+    pub shrink: Option<bool>,
+    /// Width over height.
+    pub aspect: Option<f32>,
+    // Spacing and layout
     pub pad: Option<f32>,
     pub px: Option<f32>,
     pub py: Option<f32>,
@@ -189,15 +308,38 @@ pub struct Style {
     pub align: Option<Align>,
     pub justify: Option<Justify>,
     pub wrap: Option<bool>,
+    /// Makes a container a scroll viewport along these axes.
+    pub scroll: Option<Scroll>,
+    /// With `scroll`: keep following the end as content grows (a log, a chat).
+    pub stick_bottom: Option<bool>,
+    // Paint
     pub fill: Option<String>,
-    pub radius: Option<f32>,
+    pub radius: Option<Radius>,
+    /// Border width in points; the color is `borderColor`, else Kit's `border_base`.
+    pub border: Option<f32>,
+    pub border_color: Option<String>,
+    pub shadow: Option<Elevation>,
     pub opacity: Option<f32>,
+    /// Clips children to the element's (rounded) box.
+    pub clip: Option<bool>,
     pub press_scale: Option<f32>,
+    pub cursor: Option<Cursor>,
+    // Accessibility
     /// Accessibility label.
     pub label: Option<String>,
+    /// ARIA-style role (`"button"`, `"heading"`, `"list"`, `"status"`, …).
+    pub role: Option<String>,
+    /// Hover help (a tooltip).
+    pub help: Option<String>,
     // Text
+    pub font: Option<Font>,
     pub size: Option<f32>,
     pub weight: Option<Weight>,
     pub color: Option<String>,
     pub lines: Option<u32>,
+    pub text_align: Option<TextAlign>,
+    /// One line, cut with an ellipsis.
+    pub truncate: Option<bool>,
+    /// Lets the user select and copy the text.
+    pub selectable: Option<bool>,
 }

@@ -1,0 +1,123 @@
+/**
+ * Focus and scroll Commands (docs/DESIGN.md section 3.2, `Commit.requests`): Rune's versions of
+ * `HtmlCommand.focus`/`blur`/`scrollIntoView`. Each runs after the render its `update` caused has
+ * committed, finds the node its ref names, and queues a request that Rust carries out through `Tx`
+ * once it has applied that commit.
+ *
+ * ```ts
+ * const Name = Renderer.ref<RuneNode>("name")
+ * // view:   h.kit.textField.ref(Name)
+ * // update: $.run(RuneCommand.focus(Name, () => Message.Focused()))
+ * ```
+ */
+import * as Command from "@effect/ui/Command"
+import * as Renderer from "@effect/ui/Renderer"
+import * as Context from "effect/Context"
+import * as Effect from "effect/Effect"
+import * as Option from "effect/Option"
+import * as Schema from "effect/Schema"
+import type { RuneNode } from "./adapter.ts"
+import type { Request } from "./protocol/index.ts"
+
+/**
+ * The Rune host marker: what the ref Commands use to reach the surface. `RuneApp` provides it;
+ * a test fakes it with `Layer.succeed(RuneHost, { request })`.
+ */
+export class RuneHost extends Context.Service<RuneHost, {
+  /** Queues `request` for the next commit. */
+  readonly request: (request: Request) => void
+}>()("@just-be/effect-rune/RuneHost") {}
+
+declare module "@effect/ui/Command" {
+  interface FrameworkServices {
+    readonly RuneHost: RuneHost
+  }
+}
+
+/** What the ref Commands report: whether the ref named a node in the tree. */
+export interface Found {
+  readonly found: boolean
+}
+
+/** Where `scrollIntoView` puts the node: just into view (`nearest`), or centered. */
+export interface ScrollOptions {
+  readonly block?: "nearest" | "center" | undefined
+}
+
+// @effect/ui runs Commands marked with this symbol right after the render commit (as its
+// HtmlCommand ref Commands are), so the ref resolves to the node that render made. The symbol is
+// internal to @effect/ui; `Symbol.for` gives the same one.
+const onCommit: unique symbol = Symbol.for("@effect/ui/Command/onCommit") as any
+const onCommitOptions = <const In extends Command.ArgsInput>(args: In): { readonly args: In } =>
+  ({ args, [onCommit]: true }) as { readonly args: In }
+
+const found = (
+  ref: Renderer.Ref<any>,
+  f: (node: RuneNode) => Request
+): Effect.Effect<Found, never, Renderer.Refs | RuneHost> =>
+  Effect.gen(function*() {
+    const refs = yield* Renderer.Refs
+    const node = (yield* refs.lookup(ref)) as Option.Option<RuneNode>
+    if (Option.isNone(node) || !node.value.alive) return { found: false }
+    const host = yield* RuneHost
+    host.request(f(node.value))
+    return { found: true }
+  })
+
+/** The Command behind `focus`, for a story's `.resolve(RuneCommand.Focus, { found })`. */
+export const Focus: Command.Factory<{ readonly ref: Renderer.Ref<any>; readonly ring?: boolean | undefined }, Found> =
+  Command.make(
+    "RuneCommand.focus",
+    onCommitOptions({ ref: Renderer.Ref, ring: Schema.optional(Schema.Boolean) }),
+    ({ ref, ring }) => found(ref, node => ({ _tag: "Focus", node: node.id, ring: ring ?? false }))
+  )
+
+/** The Command behind `blur`. */
+export const Blur: Command.Factory<{ readonly ref: Renderer.Ref<any> }, Found> = Command.make(
+  "RuneCommand.blur",
+  onCommitOptions({ ref: Renderer.Ref }),
+  ({ ref }) => found(ref, () => ({ _tag: "Blur" }))
+)
+
+/** The Command behind `scrollIntoView`. */
+export const ScrollIntoView: Command.Factory<
+  { readonly ref: Renderer.Ref<any>; readonly center?: boolean | undefined },
+  Found
+> = Command.make(
+  "RuneCommand.scrollIntoView",
+  onCommitOptions({ ref: Renderer.Ref, center: Schema.optional(Schema.Boolean) }),
+  ({ center, ref }) =>
+    found(ref, node => center === true ? { _tag: "ScrollCenter", node: node.id } : { _tag: "ScrollIntoView", node: node.id })
+)
+
+/** The Command behind `scrollToBottom`. */
+export const ScrollToBottom: Command.Factory<{ readonly ref: Renderer.Ref<any> }, Found> = Command.make(
+  "RuneCommand.scrollToBottom",
+  onCommitOptions({ ref: Renderer.Ref }),
+  ({ ref }) => found(ref, node => ({ _tag: "ScrollToBottom", node: node.id }))
+)
+
+/**
+ * Focuses the node `ref` names (a text field, a button), and sends `f`'s message. `ring` shows
+ * the keyboard focus ring, as focus by Tab does.
+ */
+export const focus = <Msg>(
+  ref: Renderer.Ref<RuneNode>,
+  f: (result: Found) => Msg,
+  options?: { readonly ring?: boolean | undefined }
+) => Command.map(Focus.make(options?.ring === undefined ? { ref } : { ref, ring: options.ring }), f)
+
+/** Takes focus away from whatever has it (Rune has one focus per window), if `ref` is shown. */
+export const blur = <Msg>(ref: Renderer.Ref<RuneNode>, f: (result: Found) => Msg) =>
+  Command.map(Blur.make({ ref }), f)
+
+/** Scrolls the node `ref` names into view in every scroll container around it. */
+export const scrollIntoView = <Msg>(
+  ref: Renderer.Ref<RuneNode>,
+  f: (result: Found) => Msg,
+  options?: ScrollOptions
+) => Command.map(ScrollIntoView.make(options?.block === "center" ? { ref, center: true } : { ref }), f)
+
+/** Scrolls the scroll container `ref` names to its end. */
+export const scrollToBottom = <Msg>(ref: Renderer.Ref<RuneNode>, f: (result: Found) => Msg) =>
+  Command.map(ScrollToBottom.make({ ref }), f)

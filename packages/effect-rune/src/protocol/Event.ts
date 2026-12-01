@@ -9,6 +9,7 @@ export type Event = { id: number, node: number,
  */
 name: string, payload: unknown, 
 /**
- * Input revision, for controlled values (section 4.3; always 0 until M2's text fields).
+ * Input revision, for controlled values (section 4.3): a text field bumps it per edit;
+ * 0 for events that carry no value to reconcile.
  */
 rev: number, };
