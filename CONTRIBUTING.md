@@ -203,8 +203,8 @@ Without Xcode, `cargo test -p effect-rune-ios` runs the same host on macOS (a wi
 iOS build (set `BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios_sim=--sysroot=$(xcrun --sdk
 iphonesimulator --show-sdk-path)` and `IPHONEOS_DEPLOYMENT_TARGET=17.0` on a clean build).
 CI's `ios-sim` job runs that clippy, the Xcode build, a `simctl` launch (log and screenshot) and
-the UI test on `macos-15`. The launch and UI test steps are non-blocking for now: check the run
-summary or the warning annotation for their outcome, not the step's green tick.
+the UI test on `macos-15`; all of them fail the job. The launch log, screenshot and `.xcresult`
+are in the run's `counter-ios` artifact.
 
 ## Measurements
 

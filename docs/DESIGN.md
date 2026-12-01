@@ -1050,11 +1050,11 @@ and taps go through UIKit into Rune and the `effect-js` thread. Not run on a phy
   outlasted XCTest's 60 s launch timeout; the app was never started, so rendering was not the
   problem. The job now boots the simulator and waits for `bootstatus`, then launches the app
   once with `simctl` and waits for its startup line (printed only after a frame with the
-  script's first commit is drawn), saving a screenshot, before running the UI test. The launch
-  and UI test steps stay `continue-on-error` until they pass on a hosted runner; a summary step
-  writes their real outcome to the run summary and as a warning, since `continue-on-error`
-  shows a failed step as passed. The `.xcresult`, launch log and screenshot are uploaded as the
-  `counter-ios` artifact.
+  script's first commit is drawn), saving a screenshot, before running the UI test. Run
+  46761985169 passed both on the hosted runner (Metal renders in its simulator; startup there
+  is slow, 3 s to first frame, and not budgeted), so both steps are required. The `.xcresult`,
+  launch log and screenshot are uploaded as the `counter-ios` artifact
+  (`docs/screenshots/m6-counter-ios-ci.png` is one).
 - **Not done**: device builds (need a `DEVELOPMENT_TEAM`), a Swift package for
   `EffectRuneView`, app size work, iOS services (`RunePrefs`/`RuneFiles` paths use
   `rune::dirs`, which maps into the app sandbox, but they are not exercised on iOS), keyboard

@@ -200,10 +200,10 @@ jobs:
 
       # Launch once outside XCTest: the app prints its startup line only
       # after a frame with the script's first commit was drawn, so this
-      # shows whether Metal renders in this (virtualised) simulator.
+      # fails when Metal does not render in this (virtualised) simulator.
+      # Startup times here are not budgeted (3 s to first frame on the
+      # hosted VM, about 50 ms on a Mac).
       - name: launch on the simulator (startup line + screenshot)
-        id: launch
-        continue-on-error: true
         run: |
           app="$GITHUB_WORKSPACE/target/xcode/Build/Products/Debug-iphonesimulator/Counter.app"
           mkdir -p ios-out
@@ -220,12 +220,7 @@ jobs:
           cat ios-out/launch.log
           grep "effect-rune startup" ios-out/launch.log
 
-      # Not yet required: it has not passed on a hosted runner (the first
-      # run timed out launching on a cold simulator, fixed above). Drop
-      # continue-on-error here and on the launch step once both pass.
       - name: xcodebuild test (tap +1 on the simulator)
-        id: uitest
-        continue-on-error: true
         working-directory: examples/counter-ios/ios
         run: |
           xcodebuild test -project Counter.xcodeproj -scheme Counter \
@@ -233,19 +228,6 @@ jobs:
             -derivedDataPath "$GITHUB_WORKSPACE/target/xcode" \
             -resultBundlePath "$GITHUB_WORKSPACE/counter-ios.xcresult" \
             CODE_SIGNING_ALLOWED=NO
-
-      # continue-on-error shows a failed step as passed; say so on the run.
-      - name: report the non-blocking steps
-        if: always()
-        env:
-          LAUNCH: ${{ steps.launch.outcome }}
-          UITEST: ${{ steps.uitest.outcome }}
-        run: |
-          line="simulator launch: $LAUNCH, UI test: $UITEST"
-          echo "### ios-sim: $line" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$LAUNCH" != success ] || [ "$UITEST" != success ]; then
-            echo "::warning title=ios-sim (non-blocking)::$line (artifact)"
-          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
