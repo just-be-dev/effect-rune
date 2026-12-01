@@ -155,7 +155,8 @@ export const Feed = component({
             .on("press", Message.Dismissed({ id: s.id }))
         )
     return h.row.style({ w: "full", h: "full", fill: "bg" }).children(
-      h.col.style({ w: 220, h: "full", pad: 12, gap: 8, fill: "card" }).children(
+      // pt clears the window buttons over the content (Rune windows have a transparent titlebar).
+      h.col.style({ w: 220, h: "full", pad: 12, pt: 36, gap: 8, fill: "card" }).children(
         h.text.style({ font: "smallMedium", color: "muted" }).children("Topics"),
         h.kit.list
           .key("topics")
