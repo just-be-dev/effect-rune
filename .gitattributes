@@ -1,0 +1,5 @@
+# LF everywhere, Windows checkouts included: generated protocol types are compared byte for byte
+# in CI, and tests read fixtures with include_str!.
+* text=auto eol=lf
+*.png binary
+*.tgz binary

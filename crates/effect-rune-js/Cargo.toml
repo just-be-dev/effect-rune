@@ -14,6 +14,10 @@ rquickjs-serde.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# iOS (M6): rquickjs-sys has no pregenerated bindings for it, so they are generated (needs libclang).
+[target.'cfg(target_os = "ios")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
 [features]
 # `effect_rune_js::testing::Harness`, for an app's headless tests.
 testing = []

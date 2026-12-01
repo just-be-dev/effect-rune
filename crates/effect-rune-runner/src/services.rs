@@ -306,15 +306,17 @@ fn pref_keys(store: &Prefs) -> Result<Vec<String>, String> {
 // ---------------------------------------------------------------------------------------------
 // Files
 
-/// `~` and `~/...` become the home folder; other paths are used as given.
+/// `~` and `~/...` (also `~\...` on Windows) become the home folder, Rune's `dirs::home()`:
+/// `HOME`, or `USERPROFILE` on Windows. Other paths are used as given.
 pub fn expand(path: &str) -> PathBuf {
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
     if path == "~" {
-        if let Some(h) = home() {
+        if let Some(h) = rune::dirs::home() {
             return h;
         }
-    } else if let Some(rest) = path.strip_prefix("~/")
-        && let Some(h) = home()
+    } else if let Some(rest) = path
+        .strip_prefix("~/")
+        .or_else(|| path.strip_prefix("~\\").filter(|_| cfg!(windows)))
+        && let Some(h) = rune::dirs::home()
     {
         return h.join(rest);
     }
@@ -606,16 +608,49 @@ mod tests {
 
     #[test]
     fn expands_home() {
-        let home = std::env::var("HOME").expect("HOME");
-        assert_eq!(expand("~/x/y"), Path::new(&home).join("x/y"));
+        // HOME, or USERPROFILE on Windows: whatever the platform calls it.
+        let home = rune::dirs::home().expect("a home folder");
+        assert!(home.is_absolute(), "{}", home.display());
+        assert_eq!(expand("~"), home);
+        assert_eq!(expand("~/x/y"), home.join("x/y"));
         assert_eq!(expand("/abs"), PathBuf::from("/abs"));
+        assert_eq!(expand("~user/x"), PathBuf::from("~user/x"));
+        if cfg!(windows) {
+            assert_eq!(expand("~\\x"), home.join("x"));
+            assert_eq!(expand(r"C:\abs"), PathBuf::from(r"C:\abs"));
+        } else {
+            // A backslash is an ordinary file name character here.
+            assert_eq!(expand("~\\x"), PathBuf::from("~\\x"));
+        }
+    }
+
+    type Cmd = (&'static str, &'static [&'static str]);
+
+    /// A program that echoes stdin to stdout, writes `err` to stderr and exits 3; and one that
+    /// takes about five seconds.
+    #[cfg(unix)]
+    fn echo_and_sleep() -> (Cmd, Cmd) {
+        (
+            ("/bin/sh", &["-c", "cat; echo err >&2; exit 3"]),
+            ("sleep", &["5"]),
+        )
+    }
+    #[cfg(windows)]
+    fn echo_and_sleep() -> (Cmd, Cmd) {
+        // `more` copies stdin; `ping -n 6` waits ~5 s (`timeout` refuses redirected stdin).
+        (
+            ("cmd", &["/C", "more & echo err 1>&2 & exit 3"]),
+            ("ping", &["-n", "6", "127.0.0.1"]),
+        )
     }
 
     #[test]
     fn shell_captures_output_code_and_timeout() {
+        let ((echo, echo_args), (sleep, sleep_args)) = echo_and_sleep();
+        let strings = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let out = shell_run(ShellRun {
-            command: "/bin/sh".into(),
-            args: vec!["-c".into(), "cat; echo err >&2; exit 3".into()],
+            command: echo.into(),
+            args: strings(echo_args),
             cwd: None,
             env: BTreeMap::new(),
             stdin: Some("hello".into()),
@@ -623,12 +658,14 @@ mod tests {
         })
         .expect("run");
         assert_eq!(out.code, Some(3));
-        assert_eq!(out.stdout, "hello");
-        assert_eq!(out.stderr, "err\n");
+        // cmd's `more` and `echo` end lines with CRLF.
+        assert_eq!(out.stdout.trim_end(), "hello");
+        assert_eq!(out.stderr.trim_end(), "err");
+        // A program found on PATH, run with a cwd given as `~`.
         let slow = shell_run(ShellRun {
-            command: "/bin/sleep".into(),
-            args: vec!["5".into()],
-            cwd: None,
+            command: sleep.into(),
+            args: strings(sleep_args),
+            cwd: Some("~".into()),
             env: BTreeMap::new(),
             stdin: None,
             timeout_ms: Some(100),
