@@ -1044,8 +1044,17 @@ and taps go through UIKit into Rune and the `effect-js` thread. Not run on a phy
   display-link frame (one 8–16 ms frame later than on desktop).
 - **CI.** A `ios-sim` job on `macos-15`: `cargo clippy -D warnings` for
   `aarch64-apple-ios-sim`, the Xcode build, and the XCUITest on the newest available iPhone
-  simulator. The UI test step is `continue-on-error` until it has passed once on a hosted
-  runner (Metal in a virtualised simulator is unproven there); its `.xcresult` is uploaded.
+  simulator (iPhone 17 Pro, iOS 26.2 with Xcode 16.4 on the image). The first hosted run
+  (46757195153) built everything, but the UI test failed: "Timed out while launching
+  application via Xcode". `xcodebuild test` booted the simulator cold, and its first-boot work
+  outlasted XCTest's 60 s launch timeout; the app was never started, so rendering was not the
+  problem. The job now boots the simulator and waits for `bootstatus`, then launches the app
+  once with `simctl` and waits for its startup line (printed only after a frame with the
+  script's first commit is drawn), saving a screenshot, before running the UI test. The launch
+  and UI test steps stay `continue-on-error` until they pass on a hosted runner; a summary step
+  writes their real outcome to the run summary and as a warning, since `continue-on-error`
+  shows a failed step as passed. The `.xcresult`, launch log and screenshot are uploaded as the
+  `counter-ios` artifact.
 - **Not done**: device builds (need a `DEVELOPMENT_TEAM`), a Swift package for
   `EffectRuneView`, app size work, iOS services (`RunePrefs`/`RuneFiles` paths use
   `rune::dirs`, which maps into the app sandbox, but they are not exercised on iOS), keyboard

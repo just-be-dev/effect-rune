@@ -190,10 +190,41 @@ jobs:
             -derivedDataPath "$GITHUB_WORKSPACE/target/xcode" \
             CODE_SIGNING_ALLOWED=NO
 
-      # Metal in the simulator on a hosted (virtualised) runner is not
-      # proven yet: this step reports but does not fail the job until it
-      # has passed there once; then drop continue-on-error.
+      # A freshly booted simulator spends its first minutes on first-boot
+      # work; XCTest's 60 s launch timeout ran out there before the app was
+      # even installed (run 46757195153). Boot it first and wait.
+      - name: boot the simulator
+        run: |
+          xcrun simctl boot "$SIM" || true
+          xcrun simctl bootstatus "$SIM" -b
+
+      # Launch once outside XCTest: the app prints its startup line only
+      # after a frame with the script's first commit was drawn, so this
+      # shows whether Metal renders in this (virtualised) simulator.
+      - name: launch on the simulator (startup line + screenshot)
+        id: launch
+        continue-on-error: true
+        run: |
+          app="$GITHUB_WORKSPACE/target/xcode/Build/Products/Debug-iphonesimulator/Counter.app"
+          mkdir -p ios-out
+          xcrun simctl install "$SIM" "$app"
+          id=dev.just-be.effect-rune.counter
+          xcrun simctl launch --console-pty "$SIM" "$id" \
+            > ios-out/launch.log 2>&1 &
+          for _ in $(seq 1 180); do
+            grep -q "effect-rune startup" ios-out/launch.log && break
+            sleep 1
+          done
+          xcrun simctl io "$SIM" screenshot ios-out/counter-ios.png || true
+          xcrun simctl terminate "$SIM" "$id" || true
+          cat ios-out/launch.log
+          grep "effect-rune startup" ios-out/launch.log
+
+      # Not yet required: it has not passed on a hosted runner (the first
+      # run timed out launching on a cold simulator, fixed above). Drop
+      # continue-on-error here and on the launch step once both pass.
       - name: xcodebuild test (tap +1 on the simulator)
+        id: uitest
         continue-on-error: true
         working-directory: examples/counter-ios/ios
         run: |
@@ -203,9 +234,24 @@ jobs:
             -resultBundlePath "$GITHUB_WORKSPACE/counter-ios.xcresult" \
             CODE_SIGNING_ALLOWED=NO
 
+      # continue-on-error shows a failed step as passed; say so on the run.
+      - name: report the non-blocking steps
+        if: always()
+        env:
+          LAUNCH: ${{ steps.launch.outcome }}
+          UITEST: ${{ steps.uitest.outcome }}
+        run: |
+          line="simulator launch: $LAUNCH, UI test: $UITEST"
+          echo "### ios-sim: $line" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$LAUNCH" != success ] || [ "$UITEST" != success ]; then
+            echo "::warning title=ios-sim (non-blocking)::$line (artifact)"
+          fi
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: counter-ios-xcresult
-          path: counter-ios.xcresult
+          name: counter-ios
+          path: |
+            counter-ios.xcresult
+            ios-out
           if-no-files-found: ignore
