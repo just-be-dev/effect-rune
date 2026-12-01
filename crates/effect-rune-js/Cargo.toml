@@ -14,6 +14,10 @@ rquickjs-serde.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[features]
+# `effect_rune_js::testing::Harness`, for an app's headless tests.
+testing = []
+
 [dev-dependencies]
 rune-kit.workspace = true
 

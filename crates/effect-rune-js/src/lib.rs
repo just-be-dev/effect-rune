@@ -21,6 +21,9 @@ use rquickjs::{
 };
 use rune::AppHandle;
 
+#[cfg(feature = "testing")]
+pub mod testing;
+
 const PRELUDE: &str = include_str!("prelude.js");
 
 /// The bundle to run: one IIFE, as `effect-rune bundle` writes it.

@@ -120,6 +120,14 @@ impl<S: 'static> EffectView<S> {
     }
 
     /// The text a text input node shows, and its input revision.
+    /// The node JS keyed `key` (`.key("name")`), if one is mounted.
+    pub fn node_by_key(&self, key: &str) -> Option<NodeId> {
+        self.nodes
+            .iter()
+            .find(|(_, n)| n.rec.key.as_deref() == Some(key))
+            .map(|(id, _)| *id)
+    }
+
     pub fn input(&self, id: NodeId) -> Option<(&TextEdit, u32)> {
         self.inputs.get(&id).map(|i| (&i.edit, i.rev))
     }

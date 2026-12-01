@@ -11,6 +11,9 @@ effect-rune.workspace = true
 effect-rune-js.workspace = true
 rune.workspace = true
 
+[dev-dependencies]
+effect-rune-js = { workspace = true, features = ["testing"] }
+
 [build-dependencies]
 effect-rune-build.workspace = true
 

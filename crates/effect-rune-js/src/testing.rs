@@ -1,0 +1,226 @@
+//! A headless harness for an app's whole stack: the real bundle on the real `effect-js` thread, a
+//! headless Rune runtime, real pointer and key input, and the element tree read back. Enable the
+//! `testing` feature in `[dev-dependencies]`.
+//!
+//! A headless runtime has no `AppHandle` event loop, so the harness is the transport: the
+//! runtime's sink posts into a channel, and [`pump`](Harness::pump) applies what arrived with
+//! `Runtime::update`, as `AppHandle::update` would on the UI thread.
+//!
+//! ```ignore
+//! let mut h = Harness::start(counter::script(), State::new(), view, |s| &mut s.fx);
+//! h.press("increment");
+//! h.until("count 1", |h| h.text_of("count") == "1");
+//! ```
+
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use effect_rune::{EffectView, Outbound, Status};
+use rune::{Cx, El, Env, Key, KeyEvent, Runtime};
+
+use crate::{EffectRuntime, Level, Options, Script};
+
+/// How long [`Harness::until`] waits before failing.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
+
+pub struct Harness<S: 'static> {
+    pub rt: Runtime<S>,
+    rx: mpsc::Receiver<Outbound>,
+    js: Option<EffectRuntime>,
+    lens: fn(&mut S) -> &mut EffectView<S>,
+    logs: Arc<Mutex<Vec<(Level, String)>>>,
+}
+
+impl<S: 'static> Harness<S> {
+    /// Starts `script` for the view `lens` finds in `state`, in a 520×420 window, and waits for
+    /// the first commit.
+    pub fn start(
+        script: Script,
+        state: S,
+        view: fn(&S, &mut Cx<S>) -> El,
+        lens: fn(&mut S) -> &mut EffectView<S>,
+    ) -> Self {
+        Self::start_with(script, Options::default(), state, view, lens, (520.0, 420.0))
+    }
+
+    /// [`start`](Self::start) with options and a window size. `options.log` still gets every
+    /// `console` line; [`logs`](Self::logs) keeps a copy.
+    pub fn start_with(
+        script: Script,
+        mut options: Options,
+        mut state: S,
+        view: fn(&S, &mut Cx<S>) -> El,
+        lens: fn(&mut S) -> &mut EffectView<S>,
+        size: (f32, f32),
+    ) -> Self {
+        let logs: Arc<Mutex<Vec<(Level, String)>>> = Arc::default();
+        let (keep, next) = (logs.clone(), options.log.clone());
+        options.log = Arc::new(move |level, msg| {
+            keep.lock().unwrap().push((level, msg.to_owned()));
+            next(level, msg);
+        });
+        let (tx, rx) = mpsc::channel();
+        let js = EffectRuntime::start(script, options, move |m| {
+            let _ = tx.send(m);
+        });
+        lens(&mut state).connect(js.events());
+        let rt = Runtime::new(state, view, size, Env::new(true, 1.0));
+        let mut h = Harness {
+            rt,
+            rx,
+            js: Some(js),
+            lens,
+            logs,
+        };
+        h.until("the first commit", |h| *h.status() == Status::Running);
+        h
+    }
+
+    pub fn status(&mut self) -> &Status {
+        (self.lens)(&mut self.rt.state).status()
+    }
+
+    /// Applies everything the JS thread has sent, then lays out a frame.
+    pub fn pump(&mut self) {
+        while let Ok(m) = self.rx.try_recv() {
+            let lens = self.lens;
+            self.rt.update(move |s, tx| lens(s).receive(m, tx));
+        }
+        self.rt.frame(0.016);
+    }
+
+    /// Pumps until `done`, failing after [`TIMEOUT`] or when the script fails.
+    pub fn until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.pump();
+            if done(self) {
+                return;
+            }
+            if let Status::Failed(e) = self.status() {
+                panic!("the script failed while waiting for {what}: {e}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}; texts: {:?}; logs: {:?}",
+                self.texts(),
+                self.logs()
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Pumps for `d`, for asserting that something does not happen.
+    pub fn settle(&mut self, d: Duration) {
+        let end = Instant::now() + d;
+        while Instant::now() < end {
+            self.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Every text shown, in tree order.
+    pub fn texts(&self) -> Vec<String> {
+        self.rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    pub fn has_text(&self, t: &str) -> bool {
+        self.texts().iter().any(|x| x == t)
+    }
+
+    /// Whether some text shown contains `t`.
+    pub fn shows(&self, t: &str) -> bool {
+        self.texts().iter().any(|x| x.contains(t))
+    }
+
+    /// The text the element keyed `key` shows: its own, or its descendants' joined.
+    pub fn text_of(&self, key: &str) -> String {
+        let all = self.rt.elements();
+        let Some(el) = all
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        else {
+            return String::new();
+        };
+        if let Some(t) = &el.text {
+            return t.clone();
+        }
+        let prefix = format!("{}/", el.path);
+        all.iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&prefix))
+            .filter_map(|e| e.text.clone())
+            .collect()
+    }
+
+    /// Presses and releases the pointer on the element keyed `key`.
+    pub fn press(&mut self, key: &str) {
+        let (x, y) = self
+            .rt
+            .find(key)
+            .unwrap_or_else(|| panic!("no element {key:?}; texts: {:?}", self.texts()));
+        self.rt.pointer_down(x, y);
+        self.rt.frame(0.016);
+        self.rt.pointer_up(x, y);
+        self.rt.frame(0.016);
+    }
+
+    /// Types `text` into whatever has focus, one key per character, a frame apart, without
+    /// pumping: replies from JS wait, so they arrive late and in a batch.
+    pub fn type_text(&mut self, text: &str) {
+        for ch in text.chars() {
+            self.rt.key(KeyEvent::from(Key::Text(ch.to_string())));
+            self.rt.frame(0.016);
+        }
+    }
+
+    pub fn key(&mut self, key: Key) {
+        self.rt.key(KeyEvent::from(key));
+        self.rt.frame(0.016);
+    }
+
+    /// The text a text input node holds, by the node's key.
+    pub fn field(&mut self, key: &str) -> Option<String> {
+        let view = (self.lens)(&mut self.rt.state);
+        let id = view.node_by_key(key)?;
+        view.input(id).map(|(e, _)| e.text.clone())
+    }
+
+    /// Every `console` line so far.
+    pub fn logs(&self) -> Vec<String> {
+        self.logs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, m)| m.clone())
+            .collect()
+    }
+
+    /// Pumps until a `console` line equal to `line` was logged.
+    pub fn until_logged(&mut self, line: &str) {
+        self.until(&format!("the log line {line:?}"), |h| {
+            h.logs().iter().any(|l| l == line)
+        });
+    }
+
+    /// Closes the script's scope as the app's quit does, waits for its finalizers, and joins the
+    /// thread. What the finalizers logged is in [`logs`](Self::logs) after this returns.
+    pub fn shutdown(&mut self) {
+        if let Some(js) = self.js.take() {
+            js.shutdown();
+        }
+        self.pump();
+    }
+}
+
+impl<S: 'static> Drop for Harness<S> {
+    fn drop(&mut self) {
+        if let Some(js) = self.js.take() {
+            js.shutdown();
+        }
+    }
+}
