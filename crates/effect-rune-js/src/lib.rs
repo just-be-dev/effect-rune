@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,15 +15,18 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use effect_rune::{Commit, EffectView, Event, EventSender, Hello, Outbound};
+use effect_rune::{Commit, EffectView, Event, EventSender, Hello, Lives, Outbound};
 use rquickjs::{
     CaughtError, Context, Ctx, Exception, Function, Object, Promise, Runtime, Value,
     context::EvalOptions, promise::PromiseState,
 };
 use rune::AppHandle;
 
+mod host;
 #[cfg(feature = "testing")]
 pub mod testing;
+
+pub use host::{HostFunctions, HostResult};
 
 const PRELUDE: &str = include_str!("prelude.js");
 
@@ -104,6 +108,8 @@ pub struct Options {
     pub shutdown_timeout: Duration,
     /// `console.*`; stderr by default.
     pub log: LogSink,
+    /// The async Rust functions the script may call (`RuneHostFn.call`).
+    pub host: HostFunctions,
 }
 
 impl Default for Options {
@@ -122,6 +128,7 @@ impl Default for Options {
                 };
                 eprintln!("[js {tag}] {msg}");
             }),
+            host: HostFunctions::default(),
         }
     }
 }
@@ -133,12 +140,15 @@ impl fmt::Debug for Options {
             .field("time_limit", &self.time_limit)
             .field("startup_limit", &self.startup_limit)
             .field("shutdown_timeout", &self.shutdown_timeout)
+            .field("host", &self.host)
             .finish_non_exhaustive()
     }
 }
 
 enum In {
     Event(Event),
+    /// A host function's call settled.
+    Reply(u32, HostResult),
     Shutdown,
 }
 
@@ -147,6 +157,7 @@ enum In {
 pub struct EffectRuntime {
     inbox: mpsc::Sender<In>,
     events: EventSender,
+    lives: Lives,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -173,7 +184,12 @@ impl EffectRuntime {
             h.update(move |s, tx| lens(s).receive(msg, tx));
         });
         let events = runtime.events();
-        handle.update(move |s, _| lens(s).connect(events));
+        let lives = runtime.lives();
+        handle.update(move |s, _| {
+            let view = lens(s);
+            view.connect(events);
+            view.connect_lives(lives);
+        });
         runtime
     }
 
@@ -190,14 +206,20 @@ impl EffectRuntime {
             // A closed inbox means the script is gone; the event has nowhere to go.
             let _ = tx.send(In::Event(e));
         });
+        let lives = Lives::new();
+        let shared = Shared {
+            inbox: inbox.clone(),
+            lives: lives.clone(),
+        };
         let thread = std::thread::Builder::new()
             .name("effect-js".into())
             .stack_size(STACK)
-            .spawn(move || js_thread(script, options, rx, sink))
+            .spawn(move || js_thread(script, options, shared, rx, sink))
             .expect("spawn the effect-js thread");
         EffectRuntime {
             inbox,
             events,
+            lives,
             thread: Some(thread),
         }
     }
@@ -205,6 +227,11 @@ impl EffectRuntime {
     /// Where input events go; `EffectView::connect` takes it.
     pub fn events(&self) -> EventSender {
         self.events.clone()
+    }
+
+    /// The `Live` values the script sets; `EffectView::connect_lives` takes it.
+    pub fn lives(&self) -> Lives {
+        self.lives.clone()
     }
 
     /// Closes the script's scope, waits for its finalizers and joins the thread.
@@ -230,6 +257,16 @@ impl Drop for EffectRuntime {
 
 const STACK: usize = 8 << 20;
 
+/// What the `effect-js` thread shares with the rest of the app.
+struct Shared {
+    /// Host function threads answer here.
+    inbox: mpsc::Sender<In>,
+    lives: Lives,
+}
+
+/// Host function calls in flight, by the script's call id.
+type Calls = Rc<RefCell<HashMap<u32, Arc<host::Running>>>>;
+
 /// The `effect-js` thread's state, all of it `!Send` and living on that thread.
 struct Js<F> {
     rt: Runtime,
@@ -237,6 +274,7 @@ struct Js<F> {
     start: Instant,
     deadline: Rc<Cell<Option<Instant>>>,
     out: Rc<RefCell<Vec<Outbound>>>,
+    calls: Calls,
     options: Options,
     sink: F,
     last_seq: u64,
@@ -245,17 +283,19 @@ struct Js<F> {
 fn js_thread(
     script: Script,
     options: Options,
+    shared: Shared,
     rx: mpsc::Receiver<In>,
     sink: impl FnMut(Outbound) + Send + 'static,
 ) {
+    let drain = |rx: &mpsc::Receiver<In>| while let Ok(In::Event(_) | In::Reply(..)) = rx.recv() {};
     // `new` reports its own failure through the sink.
     let Ok(mut js) = Js::new(options, sink) else {
-        while let Ok(In::Event(_)) = rx.recv() {}
+        drain(&rx);
         return;
     };
-    if !js.boot(&script) {
+    if !js.boot(&script, shared) {
         // Keep the thread until shutdown so events sent meanwhile are dropped quietly.
-        while let Ok(In::Event(_)) = rx.recv() {}
+        drain(&rx);
         return;
     }
     loop {
@@ -276,6 +316,7 @@ fn js_thread(
                 js.settle();
                 js.flush(Some(id));
             }
+            In::Reply(call, result) => js.reply(call, result),
             In::Shutdown => {
                 js.close();
                 return;
@@ -311,6 +352,7 @@ impl<F: FnMut(Outbound)> Js<F> {
             start: Instant::now(),
             deadline,
             out: Rc::default(),
+            calls: Rc::default(),
             options,
             sink,
             last_seq: 0,
@@ -322,7 +364,7 @@ impl<F: FnMut(Outbound)> Js<F> {
     }
 
     /// Installs the host functions and the prelude, then runs the bundle. False when it threw.
-    fn boot(&mut self, script: &Script) -> bool {
+    fn boot(&mut self, script: &Script, shared: Shared) -> bool {
         let source = match script.load() {
             Ok(s) => s,
             Err(e) => {
@@ -333,6 +375,8 @@ impl<F: FnMut(Outbound)> Js<F> {
         let start = self.start;
         let log = self.options.log.clone();
         let out = self.out.clone();
+        let calls = self.calls.clone();
+        let fns = self.options.host.clone();
         self.arm(self.options.startup_limit);
         let result = self.ctx.with(|ctx| -> Result<(), String> {
             let host = || -> rquickjs::Result<()> {
@@ -365,6 +409,63 @@ impl<F: FnMut(Outbound)> Js<F> {
                         o.borrow_mut().push(Outbound::Commit(c));
                         Ok::<_, rquickjs::Error>(())
                     })?,
+                )?;
+                let (inbox, c) = (shared.inbox.clone(), calls.clone());
+                bridge.set(
+                    "call",
+                    Function::new(
+                        ctx.clone(),
+                        move |ctx: Ctx<'_>, name: String, id: u32, args: Value<'_>| {
+                            let args: serde_json::Value = decode(&ctx, args, "host call")?;
+                            let Some(fut) = fns.start(&name, args) else {
+                                return Err(Exception::throw_reference(
+                                    &ctx,
+                                    &format!("effect-rune: no host function {name:?}"),
+                                ));
+                            };
+                            let inbox = inbox.clone();
+                            let running = host::spawn(&name, fut, move |r| {
+                                let _ = inbox.send(In::Reply(id, r));
+                            })
+                            .map_err(|e| Exception::throw_internal(&ctx, &e))?;
+                            c.borrow_mut().insert(id, running);
+                            Ok::<_, rquickjs::Error>(())
+                        },
+                    )?,
+                )?;
+                let c = calls.clone();
+                bridge.set(
+                    "cancel",
+                    Function::new(ctx.clone(), move |id: u32| {
+                        if let Some(r) = c.borrow_mut().remove(&id) {
+                            r.cancel();
+                        }
+                    })?,
+                )?;
+                let lives = shared.lives.clone();
+                bridge.set(
+                    "live",
+                    Function::new(
+                        ctx.clone(),
+                        move |ctx: Ctx<'_>, name: String, v: Value<'_>| {
+                            let set = if let Some(n) = v.as_number() {
+                                lives.set_number(&name, n as f32)
+                            } else if let Some(a) = v.as_array() {
+                                let xy = (a.get::<f64>(0), a.get::<f64>(1));
+                                match (a.len(), xy) {
+                                    (2, (Ok(x), Ok(y))) => {
+                                        lives.set_point(&name, [x as f32, y as f32])
+                                    }
+                                    _ => Err(format!("Live {name:?}: a point is [x, y]")),
+                                }
+                            } else {
+                                Err(format!("Live {name:?}: set a number or [x, y]"))
+                            };
+                            set.map_err(|e| {
+                                Exception::throw_type(&ctx, &format!("effect-rune: {e}"))
+                            })
+                        },
+                    )?,
                 )?;
                 g.set("__rune_host", bridge)?;
                 ctx.eval::<(), _>(PRELUDE)
@@ -468,6 +569,38 @@ impl<F: FnMut(Outbound)> Js<F> {
         self.disarm();
     }
 
+    /// Settles host function call `id` through `__rune.settleCall(id, ok, value)`, unless it was
+    /// cancelled, then runs what that queued and posts its commits.
+    fn reply(&mut self, id: u32, result: HostResult) {
+        if self.calls.borrow_mut().remove(&id).is_none() {
+            return;
+        }
+        self.arm(self.options.time_limit);
+        let log = self.options.log.clone();
+        self.ctx.with(|ctx| {
+            let call = || -> rquickjs::Result<()> {
+                let rune: Object = ctx.globals().get("__rune")?;
+                let settle: Function = rune.get("settleCall")?;
+                let (ok, v) = match &result {
+                    Ok(v) => (true, v),
+                    Err(e) => (false, &serde_json::Value::String(e.clone())),
+                };
+                let v = rquickjs_serde::to_value(ctx.clone(), v)
+                    .map_err(|err| Exception::throw_type(&ctx, &err.to_string()))?;
+                settle.call::<_, ()>((id, ok, v))
+            };
+            if let Err(err) = call() {
+                log(
+                    Level::Error,
+                    &format!("settling call {id}: {}", caught(&ctx, err)),
+                );
+            }
+        });
+        self.disarm();
+        self.settle();
+        self.flush(None);
+    }
+
     /// Posts what the adapter sent since the last flush. After an input event, a turn that
     /// committed nothing still answers it with an empty commit so the held frame is released.
     fn flush(&mut self, replying_to: Option<u32>) {
@@ -491,6 +624,9 @@ impl<F: FnMut(Outbound)> Js<F> {
 
     /// Runs the adapter's `__rune.close()` and waits for the promise it returns.
     fn close(&mut self) {
+        for (_, r) in self.calls.borrow_mut().drain() {
+            r.cancel();
+        }
         self.arm(self.options.shutdown_timeout);
         let pending = self.ctx.with(|ctx| {
             let call = || -> rquickjs::Result<bool> {

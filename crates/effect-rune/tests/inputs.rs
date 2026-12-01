@@ -48,6 +48,7 @@ fn rec(id: u32, kind: Kind, children: Vec<u32>) -> NodeRecord {
         on: vec![],
         children,
         rev: 0,
+        live: vec![],
     }
 }
 

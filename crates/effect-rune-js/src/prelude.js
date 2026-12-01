@@ -1,5 +1,6 @@
 // What a browser or Node would give Effect, evaluated before the bundle (docs/DESIGN.md section 2).
-// Rust installs `__log(level, message)`, `__now()` and `__rune_host` ({ hello, commit }) first.
+// Rust installs `__log(level, message)`, `__now()` and `__rune_host` ({ hello, commit, call,
+// cancel, live }) first.
 ;(function (g) {
   "use strict"
   var log = g.__log, now = g.__now, host = g.__rune_host
@@ -157,11 +158,39 @@
   g.TextEncoder = g.TextEncoder || TextEncoder
   g.TextDecoder = g.TextDecoder || TextDecoder
 
+  // Host function calls: `call(name, args, done)` starts one and returns its id; Rust settles
+  // it through `settleCall(id, ok, value)`, which calls `done(ok, value)` once.
+  var calls = new Map(), nextCall = 1
+  function call(name, args, done) {
+    var id = nextCall++
+    calls.set(id, done)
+    try {
+      host.call(String(name), id, args === undefined ? null : args)
+    } catch (e) {
+      calls.delete(id)
+      throw e
+    }
+    return id
+  }
+  function cancelCall(id) {
+    if (calls.delete(id)) host.cancel(id)
+  }
+  function settleCall(id, ok, value) {
+    var done = calls.get(id)
+    if (done === undefined) return
+    calls.delete(id)
+    done(ok, value)
+  }
+
   // The bridge the adapter talks to. `dispatch` and `close` are the adapter's to set.
   g.__rune = {
     native: true,
     hello: host.hello,
     commit: host.commit,
+    call: call,
+    cancelCall: cancelCall,
+    settleCall: settleCall,
+    setLive: host.live,
     runTimers: runTimers,
     dispatch: undefined,
     close: undefined

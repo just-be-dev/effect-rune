@@ -61,4 +61,22 @@ truncate?: boolean,
 /**
  * Lets the user select and copy the text.
  */
-selectable?: boolean, };
+selectable?: boolean, 
+/**
+ * How the node arrives: `"fade"`, `"scale:0.9"`, `"slide-up:24"`, `"blur"`,
+ * `"spring:<secs>[:<bounce>]"`, combined with spaces; `"none"` alone shows it at once.
+ */
+enter?: string, 
+/**
+ * How the node leaves, in the same words as `enter`.
+ */
+exit?: string, 
+/**
+ * Springs this subtree's horizontal layout when it moves or resizes (`El::animate_layout`).
+ */
+layout?: boolean, 
+/**
+ * Shared-element motion: when a node with this id leaves in the same commit another one
+ * with it mounts, the new one flies from where the old one was (`El::matched`).
+ */
+matched?: string, };

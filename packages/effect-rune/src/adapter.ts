@@ -14,7 +14,7 @@ import type * as View from "@effect/ui/View"
 import type { Commit, Event, Hello, Kind, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
 /** The current protocol version. Must match `effect_rune::PROTOCOL_VERSION`. */
-export const PROTOCOL_VERSION = 2
+export const PROTOCOL_VERSION = 3
 
 /** This package's version, sent in the `Hello`. */
 export const ADAPTER_VERSION = "0.0.0"

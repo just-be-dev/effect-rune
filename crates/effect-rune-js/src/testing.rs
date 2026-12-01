@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use effect_rune::{EffectView, Outbound, Status};
-use rune::{Cx, El, Env, Key, KeyEvent, Runtime};
+use rune::{Cx, El, ElementInfo, Env, Key, KeyEvent, Runtime};
 
 use crate::{EffectRuntime, Level, Options, Script};
 
@@ -71,6 +71,7 @@ impl<S: 'static> Harness<S> {
             let _ = tx.send(m);
         });
         lens(&mut state).connect(js.events());
+        lens(&mut state).connect_lives(js.lives());
         let rt = Runtime::new(state, view, size, Env::new(true, 1.0));
         let mut h = Harness {
             rt,
@@ -124,6 +125,40 @@ impl<S: 'static> Harness<S> {
             self.pump();
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    /// Lays out `n` frames `dt` seconds apart without pumping: animations advance, replies wait.
+    pub fn frames(&mut self, n: usize, dt: f64) {
+        for _ in 0..n {
+            self.rt.frame(dt);
+        }
+    }
+
+    /// The element keyed `key` (not one leaving), with its painted opacity, scale, blur, rect.
+    pub fn element(&self, key: &str) -> Option<ElementInfo> {
+        self.rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    /// Whether an element keyed `key` is still drawn while it leaves (an exit transition).
+    pub fn exiting(&self, key: &str) -> bool {
+        self.rt
+            .elements()
+            .iter()
+            .any(|e| e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    /// Scrolls the wheel by `dy` points (negative scrolls down) over the element keyed `key`.
+    pub fn wheel(&mut self, key: &str, dy: f32) {
+        let (x, y) = self
+            .rt
+            .find(key)
+            .unwrap_or_else(|| panic!("no element {key:?}; texts: {:?}", self.texts()));
+        self.rt.set_wheel_glide(false);
+        self.rt.wheel(x, y, dy);
+        self.rt.frame(0.016);
     }
 
     /// Every text shown, in tree order.

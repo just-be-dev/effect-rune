@@ -11,14 +11,18 @@
 
 mod events;
 pub mod kit;
+mod live;
+pub mod motion;
 pub mod protocol;
 mod registry;
 mod style;
 mod view;
 
 pub use events::{Emit, EventSender};
+pub use live::{LiveSlot, Lives};
 pub use protocol::{
-    Commit, Event, EventId, Hello, Kind, NodeId, NodeRecord, PROTOCOL_VERSION, Request,
+    Commit, Event, EventId, Hello, Kind, LiveBinding, LiveProp, Motion, NodeId, NodeRecord,
+    PROTOCOL_VERSION, Request, SpringSpec,
 };
 pub use registry::{Registration, Registry, TextState};
 pub use style::{apply_style, resolve_color};

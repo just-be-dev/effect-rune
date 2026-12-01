@@ -1,7 +1,7 @@
 //! [`EffectView`]: the node records one surface shows, applied from commits and built into
 //! `El`s with one `rune::memo` per node.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,8 +10,10 @@ use rune::{Cx, El, TextEdit, Tx, col, memo, row, spacer, text};
 use rune_kit::Kit;
 
 use crate::events::EventSender;
+use crate::live::Lives;
+use crate::motion::{apply_motion, spring};
 use crate::protocol::{
-    Commit, Hello, Kind, Motion, NodeId, NodeRecord, PROTOCOL_VERSION, ROOT, Request,
+    Commit, EventId, Hello, Kind, Motion, NodeId, NodeRecord, PROTOCOL_VERSION, ROOT, Request,
 };
 use crate::registry::{NodeCx, Registry};
 use crate::style::{apply_style, apply_text};
@@ -49,6 +51,9 @@ pub struct EffectView<S> {
     parents: HashMap<NodeId, NodeId>,
     inputs: HashMap<NodeId, Input>,
     events: Option<EventSender>,
+    lives: Lives,
+    /// Text edits sent and not answered yet: their replies land at once, as typing does.
+    typing: HashSet<EventId>,
     registry: Rc<Registry<S>>,
     lens: fn(&mut S) -> &mut EffectView<S>,
     theme: fn(bool) -> Kit,
@@ -69,6 +74,8 @@ impl<S: 'static> EffectView<S> {
             parents: HashMap::new(),
             inputs: HashMap::new(),
             events: None,
+            lives: Lives::new(),
+            typing: HashSet::new(),
             registry: Rc::new(registry),
             lens,
             theme: Kit::neutral,
@@ -151,12 +158,17 @@ impl<S: 'static> EffectView<S> {
             return;
         };
         input.rev += 1;
-        events.send_rev(
+        let event = events.send_rev(
             id,
             "change",
             serde_json::Value::String(input.edit.text.clone()),
             input.rev,
         );
+        // Bounded in case the script died and stopped answering.
+        if self.typing.len() > 1024 {
+            self.typing.clear();
+        }
+        self.typing.insert(event);
         tx.hold_frame(HOLD_FRAME);
     }
 
@@ -169,6 +181,22 @@ impl<S: 'static> EffectView<S> {
         for n in self.nodes.values_mut() {
             n.version = stamp;
         }
+    }
+
+    /// Installs the runtime's `Live` table, where the bindings in records are looked up. The
+    /// runtime's first `update` calls this with [`connect`](Self::connect).
+    pub fn connect_lives(&mut self, lives: Lives) {
+        self.lives = lives;
+        self.stamp += 1;
+        let stamp = self.stamp;
+        for n in self.nodes.values_mut() {
+            n.version = stamp;
+        }
+    }
+
+    /// The `Live` values this view binds.
+    pub fn lives(&self) -> &Lives {
+        &self.lives
     }
 
     /// Handles one message from the JS side.
@@ -266,9 +294,28 @@ impl<S: 'static> EffectView<S> {
         }
 
         match c.motion {
-            Motion::Default => {}
+            // A reply to a press animates as the handler's own commit would have; a reply to
+            // typing lands at once, as Rune lands typing (section 4.7).
+            Motion::Default => {
+                if let Some(id) = c.replies_to
+                    && !self.typing.remove(&id)
+                {
+                    tx.animated();
+                }
+            }
             Motion::Instant => tx.instant(),
             Motion::Animated => tx.animated(),
+            Motion::Spring { duration, bounce } => {
+                tx.animated();
+                if let Some(s) = spring(duration, bounce) {
+                    tx.motion(s);
+                }
+            }
+        }
+        if let (Motion::Instant | Motion::Animated | Motion::Spring { .. }, Some(id)) =
+            (&c.motion, c.replies_to)
+        {
+            self.typing.remove(&id);
         }
     }
 
@@ -361,6 +408,13 @@ impl<S: 'static> EffectView<S> {
     }
 
     fn build_node(&self, n: &Node, b: &Build<'_>) -> El {
+        let r = &n.rec;
+        let el = self.build_kind(n, b);
+        let el = apply_motion(el, &r.style);
+        self.lives.bind(el, &r.live)
+    }
+
+    fn build_kind(&self, n: &Node, b: &Build<'_>) -> El {
         let kit = b.kit;
         let r = &n.rec;
         match &r.kind {

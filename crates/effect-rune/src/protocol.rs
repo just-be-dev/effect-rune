@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 /// Bumped on any change to these types. A host that receives a [`Hello`] with another version
 /// renders an error card naming both instead of applying commits it may misread.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// A node allocated by the adapter. `0` is the surface's root.
 pub type NodeId = u32;
@@ -120,6 +120,44 @@ pub struct NodeRecord {
     /// overwrite what the user typed since. 0 for nodes that never sent one.
     #[serde(default)]
     pub rev: u32,
+    /// Properties bound to JS-driven `Live` values: the JS thread sets them between frames with
+    /// no commit (section 4.7).
+    #[serde(default)]
+    pub live: Vec<LiveBinding>,
+}
+
+/// One property of a node bound to a `Live` value, by the value's name. A name the script has
+/// not set yet starts at the property's resting value (opacity and scale 1, the rest 0).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, optional_fields)]
+pub struct LiveBinding {
+    pub prop: LiveProp,
+    pub live: String,
+    /// Eases each new value in on this spring (`Live::smooth`) instead of landing it.
+    #[serde(default)]
+    pub smooth: Option<SpringSpec>,
+}
+
+/// What a `Live` value drives. `opacity`, `scale`, `rotation` (radians) and `blur` (sigma in
+/// points) take a number; `offset` a point, `[x, y]` in points. All are paint-only: they move
+/// what is drawn, not the layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum LiveProp {
+    Opacity,
+    Scale,
+    Rotation,
+    Blur,
+    Offset,
+}
+
+/// A spring: settles in about `duration` seconds; `bounce` in (-1, 1), 0 for none.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SpringSpec {
+    pub duration: f32,
+    pub bounce: f32,
 }
 
 /// UI thread → JS.
@@ -137,16 +175,26 @@ pub struct Event {
     pub rev: u32,
 }
 
-/// How Rune animates a commit (section 4.7).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// How Rune animates a commit (section 4.7). `@effect/ui`'s `$.viewTransition(types)` picks
+/// one for its flush: `["instant"]` is `Instant`, `["spring:<secs>[:<bounce>]"]` is `Spring`,
+/// anything else `Animated`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "_tag")]
 #[ts(export)]
 pub enum Motion {
-    /// What Rune does for the input that caused it.
+    /// What Rune does for the input that caused it: a reply to a press, a toggle or a
+    /// registration's event animates (`Tx::animated`), as a Rune handler's own commit would; a
+    /// reply to typing, and a commit no input caused (a timer, a host function's reply), lands
+    /// at once.
     #[default]
     Default,
+    /// Lands at once (`Tx::instant`).
     Instant,
+    /// Animates even when no input caused it (`Tx::animated`): enter/exit transitions, layout
+    /// springs, matched flights.
     Animated,
+    /// `Animated` on this spring (`Tx::motion`).
+    Spring { duration: f32, bounce: f32 },
 }
 
 /// A size along one axis: points, `"full"`, or a percentage such as `"40%"`.
@@ -342,4 +390,15 @@ pub struct Style {
     pub truncate: Option<bool>,
     /// Lets the user select and copy the text.
     pub selectable: Option<bool>,
+    // Motion (section 4.7), with rune-luau's strings
+    /// How the node arrives: `"fade"`, `"scale:0.9"`, `"slide-up:24"`, `"blur"`,
+    /// `"spring:<secs>[:<bounce>]"`, combined with spaces; `"none"` alone shows it at once.
+    pub enter: Option<String>,
+    /// How the node leaves, in the same words as `enter`.
+    pub exit: Option<String>,
+    /// Springs this subtree's horizontal layout when it moves or resizes (`El::animate_layout`).
+    pub layout: Option<bool>,
+    /// Shared-element motion: when a node with this id leaves in the same commit another one
+    /// with it mounts, the new one flies from where the old one was (`El::matched`).
+    pub matched: Option<String>,
 }
