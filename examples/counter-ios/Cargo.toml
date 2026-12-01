@@ -1,0 +1,25 @@
+[package]
+name = "counter-ios"
+description = "effect-rune M6 demo: the M1 counter as an iOS app (static library for the Xcode project in ios/)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+# `staticlib` for the Xcode app; `rlib` so `cargo test`/`clippy` build it on any host.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+counter = { path = "../counter" }
+effect-rune-ios = { path = "../../crates/effect-rune-ios" }
+effect-rune-js.workspace = true
+rune.workspace = true
+
+# `effect_rune_ios::export!` writes one `extern "C"` function, which needs unsafe; the workspace
+# forbids it, so this crate denies it instead and allows it only in that macro.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

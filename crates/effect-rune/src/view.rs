@@ -387,9 +387,26 @@ impl<S: 'static> EffectView<S> {
     }
 
     /// Builds the surface. Call it from the app's view function.
+    ///
+    /// The host's safe-area insets ([`Runtime::set_safe_area`](rune::Runtime::set_safe_area): the
+    /// iOS notch and home indicator) pad the surface, with the page color running under them to
+    /// the screen edges. Desktop windows have none.
     pub fn view(&self, cx: &mut Cx<S>) -> El {
         let kit = (self.theme)(cx.system_dark());
-        self.build_root(&kit)
+        let root = self.build_root(&kit);
+        let [t, r, b, l] = cx.safe_area();
+        if t == 0.0 && r == 0.0 && b == 0.0 && l == 0.0 {
+            return root;
+        }
+        col()
+            .w_full()
+            .h_full()
+            .fill(kit.c.page)
+            .pt(t)
+            .pr(r)
+            .pb(b)
+            .pl(l)
+            .children([root])
     }
 
     /// [`view`](Self::view) with a given `Kit`, for tests and apps that theme per window.

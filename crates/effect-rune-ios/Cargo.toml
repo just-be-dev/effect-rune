@@ -1,0 +1,24 @@
+[package]
+name = "effect-rune-ios"
+description = "Hosts an effect-rune app in a native iOS view: Rune's LayerHost, the effect-js thread, and a C ABI for the Swift shell."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+effect-rune.workspace = true
+effect-rune-js.workspace = true
+rune.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+counter = { path = "../../examples/counter" }
+
+# The workspace forbids unsafe code; this crate is the one place that needs it (the C ABI the Swift
+# shell calls, and the CAMetalLayer pointer), kept to `ffi.rs` and the `export!` macro.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

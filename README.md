@@ -2,10 +2,11 @@
 
 Render Effect UI components in native Rust apps with [Rune](https://github.com/anomalyco/rune). The Rune counterpart of [effect-swiftui](https://github.com/tanvesh01/effect-swiftui).
 
-Status: M5 (Windows and Linux): TS-only apps run with `npx effect-rune run app.ts`, no Rust
+Status: M6 (iOS): the library runs in native iOS apps; the counter runs on the iOS simulator
+(`examples/counter-ios`, an Xcode project). M5: TS-only apps run with `npx effect-rune run app.ts`, no Rust
 needed, on macOS (arm64, x64), Linux (x64, arm64; glibc 2.35+) and Windows (x64), with
 `--watch` hot reload and standard services (HTTP, preferences, files, shell, clipboard,
-dialogs). CI checks all three systems. See [docs/DESIGN.md](docs/DESIGN.md)
+dialogs). CI checks all three systems and the iOS simulator build. See [docs/DESIGN.md](docs/DESIGN.md)
 for the design and plan, and [CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks.
 
 ![The todo-ts example, after a hot reload kept its Model](docs/screenshots/m4-todo-hot-reload.png)
@@ -54,7 +55,9 @@ its own thread; Rune draws it natively.
 | `crates/effect-rune-runner` | `Runner` builder, standard services, the prebuilt `effect-rune-runner` binary |
 | `crates/effect-rune-build` | `build.rs` helper that bundles an app's TS |
 | `packages/effect-rune` | npm `@just-be/effect-rune`: adapter (`Host` → `Commit`), vocabulary, `RuneApp.run`, services, the `effect-rune` CLI |
+| `crates/effect-rune-ios` | iOS host: Rune's `LayerHost` + the `effect-js` thread, a C ABI (`include/effect_rune.h`) and the Swift `EffectRuneView` |
 | `examples/counter` | The M1 demo and its headless tests |
+| `examples/counter-ios` | The counter as an iOS app: `staticlib` crate + Xcode project (`ios/`) with an XCUITest |
 | `examples/presets` | App registrations (leaf + container), Kit token styles; lifetime and failure fixtures |
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
 | `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
@@ -62,3 +65,16 @@ its own thread; Rune draws it natively.
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
 | `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |
 | `scripts/linux.sh` | Runs a command in the Linux Docker image (`scripts/linux.Dockerfile`) |
+
+## iOS
+
+```sh
+rustup target add aarch64-apple-ios-sim && bun install
+open examples/counter-ios/ios/Counter.xcodeproj    # choose a simulator, Run
+```
+
+The app is Swift only for the view (`EffectRuneView`, a `CAMetalLayer`-backed `UIView`); the
+`@effect/ui` app and its JS bundle are compiled into the Rust static library. CONTRIBUTING.md has
+the command-line build, the UI test and the details.
+
+<img src="docs/screenshots/m6-counter-ios-after.png" alt="The counter on the iOS simulator after two taps on +1" width="300">

@@ -599,12 +599,14 @@ effect-rune/
 │   ├── effect-rune-js/        # EffectRuntime: effect-js thread, rquickjs, prelude, timers, host functions
 │   ├── effect-rune-kit/       # rune-kit controls as registrations (Registry::kit())
 │   ├── effect-rune-runner/    # Runner builder (lib) + the prebuilt `effect-rune-runner` binary
+│   ├── effect-rune-ios/       # iOS host: LayerHost + effect-js thread, C ABI + header, Swift EffectRuneView
 │   └── effect-rune-build/     # build.rs helper: runs `effect-rune bundle` into OUT_DIR (→ bytecode later)
 ├── packages/
 │   ├── effect-rune/           # npm "@just-be/effect-rune": adapter, h/kit, defineRuneView, RuneApp, services, CLI bin
 │   └── platform/              # npm "@just-be/effect-rune-<os>-<arch>": one prebuilt runner binary each (CI-filled)
 ├── examples/
 │   ├── counter/               # buttons, toggle, slider, text, keyboard shortcut
+│   ├── counter-ios/           # the counter as an iOS app: staticlib crate + Xcode project (ios/)
 │   ├── presets/               # app registration (segmented picker), container registration
 │   ├── form/                  # text fields, controlled values, validation in the Model
 │   ├── feed/                  # virtualList, async Commands, host functions, Live progress
@@ -972,6 +974,83 @@ through the `x86_64-pc-windows-gnu` target and built, tested and smoke-tested on
   through `npx`; the packaging work (M7) is the closer model. `rquickjs` needs `bindgen` (and
   libclang in CI) on iOS. Rune's dirs and open-URL code already cover mobile. The smoke test's
   tree check is the pattern to reuse for simulator/emulator runs.
+
+### M6 as built (changes to the plan above)
+
+The counter runs on the iOS simulator (iPhone 18 Pro, iOS 27.2, Xcode 27.2, Apple silicon Mac),
+and taps go through UIKit into Rune and the `effect-js` thread. Not run on a physical device
+(that needs a signing team). Android is not part of this milestone.
+
+- **No Rune iOS shell to reuse.** Rune at our rev has no UIKit window host; it has
+  `rune::embed::LayerHost`, which draws a `Runtime` onto a `CAMetalLayer` the app owns and
+  steps one frame when asked (`frame() -> EmbedFrame { drew, animating, wake_after_secs, cpu_us }`),
+  plus `prewarm()` for the Metal device. So the "iOS shell" is ours, in two parts:
+  - `crates/effect-rune-ios` (Rust): `IosApp<S>` (the `AppSpec`, initial state, bundle,
+    `Options`, and a lens to the `EffectView`) and `Embedded<S>`, which owns the `LayerHost`,
+    the `EffectRuntime` and a channel. The JS thread's messages are posted to the channel and
+    wake the view; each frame pumps them into `runtime_mut().update(..)` on the main thread,
+    which is what `AppHandle::update` does on desktop. A C ABI (`ffi.rs`, declared in
+    `include/effect_rune.h`) erases the state type behind an opaque `EffectRuneApp *`: prewarm,
+    frame, touch, resize, safe area, dark mode, detach surface (backgrounding), elements JSON,
+    startup times, free. The one per-app symbol, `effect_rune_app_new`, comes from the
+    `effect_rune_ios::export!(app)` macro in the app's `staticlib` crate. The crate builds on
+    macOS too, so `cargo test` runs it on a window-less `CAMetalLayer` (touch → press →
+    commit → element tree).
+  - `crates/effect-rune-ios/swift/EffectRuneView.swift` (UIKit, Swift 6): a `UIView` backed
+    by `CAMetalLayer`; attaches on the first layout, then a `CADisplayLink` (up to 120 Hz)
+    calls `frame` and pauses when nothing animates, with a `Timer` for `wake_after_secs`.
+    `wake` from the JS thread hops to the main queue and unpauses the link. Touches map to
+    `TouchPhase` with `UITouch.timestamp`; safe area, trait changes (dark mode) and
+    background/foreground are forwarded. Swift apps add the file to their target (no Swift
+    package yet).
+- **Accessibility and UI tests.** Rune draws into one layer, so UIKit sees no controls. The
+  view builds `UIAccessibilityElement`s from `effect_rune_app_elements`: every keyed element
+  on screen as `{key, role, label, text, rect}` (a keyed element without text gets its
+  descendants' text), cached per drawn frame. The key becomes the `accessibilityIdentifier`,
+  so XCUITest finds `count`, `increment`, `reset` from `app.ts`'s keys. This also gives
+  VoiceOver a basic reading. Rune's own accessibility tree, when it exists, should replace it.
+- **Safe area.** `EffectView::view` pads the root by `cx.safe_area()` and paints the page
+  color under the insets (notch, home indicator). Desktop has none, so it is a no-op there.
+- **`examples/counter-ios`.** A `staticlib` (+ `rlib`, so workspace clippy and tests build it)
+  that reuses `examples/counter`'s `State`, view and bundle: `IosApp { spec, state, script:
+  counter::script(), .. }` and `export!(app)`. The bundle is compiled into the library by
+  `counter`'s `build.rs` (`include_bytes!` of its output, `Script::bytes`), so the Xcode app ships no JS file and the JS
+  cannot drift from the binary. `ios/` is an Xcode project generated by XcodeGen from
+  `project.yml` and committed: a SwiftUI `@main` app hosting `EffectRuneView`, a "Build Rust"
+  pre-build phase (`build-rust.sh`), and a `CounterUITests` target. iOS 17.0 minimum,
+  arm64 only (Apple silicon simulators and devices).
+- **Building from Xcode.** `build-rust.sh` maps `PLATFORM_NAME` to `aarch64-apple-ios-sim` or
+  `aarch64-apple-ios`, and the configuration to the cargo profile, and runs cargo in a clean
+  environment. Xcode exports `SDKROOT` (the iOS SDK), `CC` and many other settings that break host
+  build scripts (`build.rs` of proc-macro dependencies links for iOS). A global
+  `RUSTUP_TOOLCHAIN` overrides `rust-toolchain.toml`. It sets `IPHONEOS_DEPLOYMENT_TARGET` and
+  `BINDGEN_EXTRA_CLANG_ARGS_<target>=--sysroot=<iOS SDK>`; without the sysroot rquickjs's
+  bindgen parses the macOS headers and fails. libclang is Xcode's.
+- **Measured** (Release, simulator, 8 cold launches):
+  - Thread start → first commit (the 50 ms budget in section 2): **19.8–23.8 ms**, as on
+    macOS (18.7 ms). No bytecode precompilation needed.
+  - Attach → first frame drawn with content: **44–52 ms** (one outlier at 66 ms; the very
+    first launch after install was 111 ms). Breakdown: `attach` (Rune's Metal setup on the main
+    thread) ~16 ms; the JS commit arrives at ~20 ms in parallel; the first display-link tick
+    fires at ~35 ms, after UIKit's launch layout; that frame costs 3–5 ms of CPU. Process
+    launch → first frame is ~450 ms on the simulator, mostly simulator/UIKit launch.
+  - Bundle: 196 KB minified (200,230 bytes; 68 KB gzipped). Under the 206 KB of M3.
+  - App: `Counter.app` 28 MB (Release, simulator); the executable is 29.7 MB, 25.1 MB with
+    debug symbols stripped (11.7 MB gzipped). Nearly all of it is Rune (wgpu, fonts, text
+    shaping) and QuickJS; desktop's stripped `effect-rune-runner` is 34 MB. Not reduced in
+    this milestone: candidates are `opt-level = "z"`/fat LTO for the iOS profile and Rune
+    features the app does not use.
+- **`hold_frame`** is a no-op here, as planned: a tap's reply is applied at the next
+  display-link frame (one 8–16 ms frame later than on desktop).
+- **CI.** A `ios-sim` job on `macos-15`: `cargo clippy -D warnings` for
+  `aarch64-apple-ios-sim`, the Xcode build, and the XCUITest on the newest available iPhone
+  simulator. The UI test step is `continue-on-error` until it has passed once on a hosted
+  runner (Metal in a virtualised simulator is unproven there); its `.xcresult` is uploaded.
+- **Not done**: device builds (need a `DEVELOPMENT_TEAM`), a Swift package for
+  `EffectRuneView`, app size work, iOS services (`RunePrefs`/`RuneFiles` paths use
+  `rune::dirs`, which maps into the app sandbox, but they are not exercised on iOS), keyboard
+  and text input (the counter has none; Rune's text fields on iOS need the soft keyboard
+  bridged by the view, which `EffectRuneView` does not do yet).
 
 ### Risks
 

@@ -759,6 +759,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "counter-ios"
+version = "0.1.0"
+dependencies = [
+ "counter",
+ "effect-rune-ios",
+ "effect-rune-js",
+ "rune",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -873,6 +883,17 @@ dependencies = [
 [[package]]
 name = "effect-rune-build"
 version = "0.1.0"
+
+[[package]]
+name = "effect-rune-ios"
+version = "0.1.0"
+dependencies = [
+ "counter",
+ "effect-rune",
+ "effect-rune-js",
+ "rune",
+ "serde_json",
+]
 
 [[package]]
 name = "effect-rune-js"
