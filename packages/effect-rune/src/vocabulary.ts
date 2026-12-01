@@ -202,7 +202,10 @@ export const defineRuneView = <Props extends object, Ev = never>(
   return Object.assign(view, { viewName: name, event: options.event }) as unknown as RuneView<Props, Ev>
 }
 
-/** [`defineRuneView`] for a registration that lays out Effect children. */
+/**
+ * [`defineRuneView`] for a registration that lays out Effect children. Without a handler, name
+ * the component's message type so the children can send it: `Card<Message>({ title })`.
+ */
 export const defineRuneContainer = <Props extends object, Ev = never>(
   name: string,
   options: RuneViewOptions<Ev> = {}
