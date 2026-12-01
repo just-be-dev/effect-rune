@@ -1,0 +1,23 @@
+[package]
+name = "presets"
+description = "effect-rune M2 demo: app registrations (a leaf and a container), Kit tokens and styles, scoped child lifetimes."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+effect-rune.workspace = true
+effect-rune-js.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+effect-rune-js = { workspace = true, features = ["testing"] }
+
+[build-dependencies]
+effect-rune-build.workspace = true
+
+[lints]
+workspace = true

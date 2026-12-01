@@ -2600,6 +2600,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "presets"
+version = "0.0.0"
+dependencies = [
+ "effect-rune",
+ "effect-rune-build",
+ "effect-rune-js",
+ "rune",
+ "rune-kit",
+ "serde",
+]
+
+[[package]]
 name = "presser"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
