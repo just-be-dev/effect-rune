@@ -7,7 +7,7 @@ exclude = ["spikes", "examples/todo-ts"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.0.0"
+version = "0.1.0"
 publish = false
 rust-version = "1.99"
 
@@ -57,3 +57,8 @@ opt-level = 2
 
 [profile.test]
 opt-level = 2
+
+# The prebuilt runner (`effect-rune-runner`, shipped in the npm platform packages).
+[profile.release]
+lto = "thin"
+strip = true

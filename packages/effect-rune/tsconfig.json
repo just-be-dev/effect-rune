@@ -16,5 +16,5 @@
     "verbatimModuleSyntax": true,
     "noEmit": true
   },
-  "include": ["src", "test", "cli"]
+  "include": ["src", "test", "cli", "../../scripts"]
 }

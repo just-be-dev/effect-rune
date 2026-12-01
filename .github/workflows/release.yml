@@ -1,0 +1,106 @@
+---
+# Builds the npm tarballs: the prebuilt runner for each macOS architecture
+# (@just-be/effect-rune-darwin-arm64, -darwin-x64) and the library + CLI
+# (@just-be/effect-rune, with the platform packages as optionalDependencies).
+#
+# Runs by hand only. It always uploads the tarballs as an artifact; it
+# publishes them to npm only when started with `publish: true`, which needs
+# the NPM_TOKEN repository secret (an npm automation token for the @just-be
+# scope) and the `npm` environment's approval.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tarballs to npm (needs the NPM_TOKEN secret)
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  runner:
+    strategy:
+      matrix:
+        include:
+          - platform: darwin-arm64
+            os: macos-15
+          - platform: darwin-x64
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.platform }}
+      - name: build the runner
+        # `tooling` keeps Rune's --snap/--tree/--script for apps' own tests.
+        run: cargo build --release -p effect-rune-runner --features tooling
+      - name: check it runs
+        run: target/release/effect-rune-runner --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runner-${{ matrix.platform }}
+          path: target/release/effect-rune-runner
+          if-no-files-found: error
+
+  pack:
+    needs: runner
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          path: runners
+      - name: pack
+        run: |
+          chmod +x runners/*/effect-rune-runner
+          # The x64 binary runs here under Rosetta, for pack's version check.
+          softwareupdate --install-rosetta --agree-to-license || true
+          bin=effect-rune-runner
+          node scripts/pack.mjs \
+            --runner "runners/runner-darwin-arm64/$bin" \
+            --platform darwin-arm64 \
+            --runner "runners/runner-darwin-x64/$bin" \
+            --platform darwin-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-tarballs
+          path: dist/npm/*.tgz
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish
+    needs: pack
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-tarballs
+          path: tarballs
+      - name: publish (platform packages first)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN" || { echo "NPM_TOKEN is not set"; exit 1; }
+          cd tarballs
+          for t in just-be-effect-rune-darwin-*.tgz \
+            just-be-effect-rune-[0-9]*.tgz; do
+            npm publish --access public "$t"
+          done
