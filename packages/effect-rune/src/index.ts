@@ -115,6 +115,18 @@ export interface NativeBridge {
   setLive(name: string, value: LiveValue): void
   dispatch: ((event: Event) => void) | undefined
   close: (() => Promise<void>) | undefined
+  /** Hot reload: `enabled` under `effect-rune run --watch`; `reloading` while new code evaluates. */
+  readonly hot?: { readonly enabled?: boolean; reloading(): boolean } | undefined
+}
+
+/** Options of `RuneApp.run`. */
+export interface RuneAppOptions {
+  /**
+   * Lets `effect-rune run --watch` swap this app's components on a change and keep their
+   * Models. Defaults to whether the runner watches. A component whose Model schema, structure
+   * or children changed is not swapped: the runner restarts the script instead.
+   */
+  readonly hot?: boolean | undefined
 }
 
 declare global {
@@ -126,11 +138,13 @@ export const RuneApp = {
    * Runs `root` in the native surface until the window closes. Rust calls `__rune.close()` on
    * shutdown, which interrupts the app and waits for its finalizers. Returns that same close.
    */
-  run<Props>(root: Root<Props>, props: NoInfer<Props>): () => Promise<void> {
+  run<Props>(root: Root<Props>, props: NoInfer<Props>, options: RuneAppOptions = {}): () => Promise<void> {
     const bridge = globalThis.__rune
     if (bridge?.native !== true) {
       throw new Error("@just-be/effect-rune: RuneApp.run needs the effect-rune-js runtime")
     }
+    // A hot reload evaluates the entry again: the app is mounted already.
+    if (bridge.hot?.reloading() === true && bridge.close !== undefined) return bridge.close
     const native: NativeHost = {
       setLive: (name, value) => bridge.setLive(name, value),
       call: (name, args, done) => {
@@ -143,7 +157,8 @@ export const RuneApp = {
       root,
       props,
       bridge,
-      native
+      native,
+      { hot: options.hot ?? bridge.hot?.enabled === true }
     )
   },
 
@@ -153,10 +168,12 @@ export const RuneApp = {
     root: Root<Props>,
     props: NoInfer<Props>,
     events: Pick<NativeBridge, "dispatch" | "close">,
-    native: NativeHost = detached
+    native: NativeHost = detached,
+    options: RuneAppOptions = {}
   ): () => Promise<void> {
     const adapter = makeAdapter(transport, {
-      onStrayEvent: e => console.debug(`effect-rune: dropped '${e.name}' for node ${e.node}`)
+      onStrayEvent: e => console.debug(`effect-rune: dropped '${e.name}' for node ${e.node}`),
+      hot: options.hot
     })
     const fiber = Effect.runFork(Effect.scoped(Effect.andThen(mount(adapter, root, props, native), Effect.never)))
     fiber.addObserver(exit => {

@@ -287,6 +287,14 @@ impl<S: 'static> Harness<S> {
         });
     }
 
+    /// Hot reloads `app` into the running script ([`Reloader::hot`](crate::Reloader::hot)) and
+    /// pumps what it committed.
+    pub fn reload(&mut self, app: Script) -> Result<bool, String> {
+        let r = self.js.as_ref().expect("running").reloader().hot(app);
+        self.pump();
+        r
+    }
+
     /// Closes the script's scope as the app's quit does, waits for its finalizers, and joins the
     /// thread. What the finalizers logged is in [`logs`](Self::logs) after this returns.
     pub fn shutdown(&mut self) {

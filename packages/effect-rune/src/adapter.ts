@@ -118,6 +118,11 @@ export interface Adapter {
 export interface AdapterOptions {
   /** Called when an event arrives for a node that is gone or has no handler for it. */
   readonly onStrayEvent?: ((event: Event) => void) | undefined
+  /**
+   * Registers mounted roots with `@effect/ui`'s hot swap hook, so a reloaded module's components
+   * replace the mounted ones and keep their Models (`effect-rune run --watch`).
+   */
+  readonly hot?: boolean | undefined
 }
 
 /** Makes one adapter: one surface, one node tree, one sequence of commits. */
@@ -194,6 +199,7 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
     // every flush, and after an event whose update did not follow the edit.
     controlled: new Set(["checked", "value"]),
     runsMounts: true,
+    hot: options.hot === true,
     createElement(tag) {
       const kind = layoutKinds[tag] ?? (tag.startsWith("kit.") || tag.startsWith("view:")
         ? { _tag: "Registered" as const, name: tag.startsWith("view:") ? tag.slice(5) : tag }

@@ -182,8 +182,47 @@
     done(ok, value)
   }
 
+  // Hot reload (docs/DESIGN.md section 6). A dev bundle's modules register their exports as they
+  // evaluate (`effect-rune run --watch` adds the call). A reload evaluates the new app part
+  // between `begin` and `finish`; `finish` swaps every exported component through
+  // @effect/ui's hook, which keeps the mounted Models, and says whether that worked.
+  var hotModules = new Map(), hotNext = null
+  function isComponent(v) {
+    return typeof v === "function" && "~@effect/ui/Component" in v
+  }
+  var hot = {
+    register: function (id, ns) { (hotNext || hotModules).set(id, ns) },
+    reloading: function () { return hotNext !== null },
+    begin: function () { hotNext = new Map() },
+    abort: function () { hotNext = null },
+    finish: function () {
+      var next = hotNext
+      hotNext = null
+      var swap = g[Symbol.for("@effect/ui/hot/swap")]
+      if (next === null || typeof swap !== "function") return false
+      var first = {}, after = {}, names = []
+      next.forEach(function (ns, id) {
+        var old = hotModules.get(id)
+        if (old === undefined) return
+        Object.keys(ns).forEach(function (k) {
+          if (isComponent(ns[k]) && isComponent(old[k])) {
+            var key = id + "#" + k
+            first[key] = old[k]
+            after[key] = ns[k]
+            names.push(key)
+          }
+        })
+      })
+      if (!swap(first, after, names)) return false
+      // The first exports stay registered: swap mutated them, and the mounted tree holds them.
+      next.forEach(function (ns, id) { if (!hotModules.has(id)) hotModules.set(id, ns) })
+      return true
+    }
+  }
+
   // The bridge the adapter talks to. `dispatch` and `close` are the adapter's to set.
   g.__rune = {
+    hot: hot,
     native: true,
     hello: host.hello,
     commit: host.commit,

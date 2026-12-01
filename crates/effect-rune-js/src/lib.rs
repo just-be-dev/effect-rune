@@ -23,18 +23,29 @@ use rquickjs::{
 use rune::AppHandle;
 
 mod host;
+mod sourcemap;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 pub use host::{HostFunctions, HostResult};
 
 const PRELUDE: &str = include_str!("prelude.js");
+/// `URL`, `URLSearchParams`, `AbortController` for Effect's HTTP client.
+const WEB: &str = include_str!("web.js");
 
-/// The bundle to run: one IIFE, as `effect-rune bundle` writes it.
+/// The bundle to run: one IIFE as `effect-rune bundle` writes it, or the parts of a dev bundle
+/// (`vendor.js` then `app.js`, which a hot reload evaluates again alone). Each part may carry a
+/// source map, which turns its positions in errors and `console` lines back into the sources'.
 #[derive(Clone)]
 pub struct Script {
+    parts: Vec<Part>,
+}
+
+#[derive(Clone)]
+struct Part {
     name: String,
     source: Source,
+    map: Option<Source>,
 }
 
 #[derive(Clone)]
@@ -43,31 +54,62 @@ enum Source {
     File(PathBuf),
 }
 
-impl Script {
-    /// A bundle compiled into the binary (`include_bytes!` of `effect-rune-build`'s output).
-    pub fn bytes(name: impl Into<String>, source: impl Into<Cow<'static, [u8]>>) -> Self {
-        Script {
-            name: name.into(),
-            source: Source::Bytes(source.into()),
-        }
-    }
-
-    /// A bundle read from disk when the thread starts.
-    pub fn file(path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
-        Script {
-            name: path.display().to_string(),
-            source: Source::File(path),
-        }
-    }
-
+impl Source {
     fn load(&self) -> Result<Vec<u8>, String> {
-        match &self.source {
+        match self {
             Source::Bytes(b) => Ok(b.to_vec()),
             Source::File(p) => {
                 std::fs::read(p).map_err(|e| format!("reading {}: {e}", p.display()))
             }
         }
+    }
+}
+
+impl Script {
+    /// A bundle compiled into the binary (`include_bytes!` of `effect-rune-build`'s output).
+    pub fn bytes(name: impl Into<String>, source: impl Into<Cow<'static, [u8]>>) -> Self {
+        Script {
+            parts: vec![Part {
+                name: name.into(),
+                source: Source::Bytes(source.into()),
+                map: None,
+            }],
+        }
+    }
+
+    /// A bundle read from disk when the thread starts, with `<path>.map` as its source map when
+    /// that file exists.
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let mut map = path.clone().into_os_string();
+        map.push(".map");
+        let map = PathBuf::from(map);
+        Script {
+            parts: vec![Part {
+                name: path.display().to_string(),
+                map: map.exists().then_some(Source::File(map)),
+                source: Source::File(path),
+            }],
+        }
+    }
+
+    /// Sets the source map of the last part.
+    pub fn with_source_map(mut self, map: impl Into<Cow<'static, [u8]>>) -> Self {
+        if let Some(p) = self.parts.last_mut() {
+            p.map = Some(Source::Bytes(map.into()));
+        }
+        self
+    }
+
+    /// This script, then `next`'s parts, in one global scope.
+    pub fn then(mut self, next: Script) -> Self {
+        self.parts.extend(next.parts);
+        self
+    }
+
+    /// The name of the first part, as errors show it.
+    pub fn name(&self) -> &str {
+        self.parts.first().map_or("", |p| p.name.as_str())
     }
 }
 
@@ -110,6 +152,9 @@ pub struct Options {
     pub log: LogSink,
     /// The async Rust functions the script may call (`RuneHostFn.call`).
     pub host: HostFunctions,
+    /// Mount with `@effect/ui`'s hot hook (`RuneApp.run`'s `hot` default), for
+    /// [`Reloader::hot`]. `effect-rune run --watch` sets it.
+    pub hot: bool,
 }
 
 impl Default for Options {
@@ -129,6 +174,7 @@ impl Default for Options {
                 eprintln!("[js {tag}] {msg}");
             }),
             host: HostFunctions::default(),
+            hot: false,
         }
     }
 }
@@ -149,7 +195,33 @@ enum In {
     Event(Event),
     /// A host function's call settled.
     Reply(u32, HostResult),
+    /// Evaluate these parts again and swap their components in ([`Reloader::hot`]).
+    Reload(Script, mpsc::Sender<Result<bool, String>>),
     Shutdown,
+}
+
+/// Sends a running script new code (`effect-rune run --watch`). Cheap to clone; usable from any
+/// thread.
+#[derive(Clone)]
+pub struct Reloader {
+    inbox: mpsc::Sender<In>,
+}
+
+impl Reloader {
+    /// Evaluates `app` (the app part of a dev bundle, whose vendor part is already loaded) in the
+    /// running script and swaps its components through `@effect/ui`'s hot hook, keeping their
+    /// Models. `Ok(true)` when every change swapped; `Ok(false)` when it needs a full reload (a
+    /// component's Model schema or structure changed, the app is not mounted with `hot`); `Err`
+    /// when the new code threw or the script is gone. Blocks until the `effect-js` thread
+    /// answers.
+    pub fn hot(&self, app: Script) -> Result<bool, String> {
+        let (tx, rx) = mpsc::channel();
+        self.inbox
+            .send(In::Reload(app, tx))
+            .map_err(|_| "the script has stopped".to_owned())?;
+        rx.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| "the script did not answer the reload".to_owned())?
+    }
 }
 
 /// The `effect-js` thread. Dropping it shuts the script down: the adapter's scope closes (with
@@ -234,6 +306,13 @@ impl EffectRuntime {
         self.lives.clone()
     }
 
+    /// Hot reloads for this script.
+    pub fn reloader(&self) -> Reloader {
+        Reloader {
+            inbox: self.inbox.clone(),
+        }
+    }
+
     /// Closes the script's scope, waits for its finalizers and joins the thread.
     pub fn shutdown(mut self) {
         self.stop();
@@ -287,7 +366,15 @@ fn js_thread(
     rx: mpsc::Receiver<In>,
     sink: impl FnMut(Outbound) + Send + 'static,
 ) {
-    let drain = |rx: &mpsc::Receiver<In>| while let Ok(In::Event(_) | In::Reply(..)) = rx.recv() {};
+    let drain = |rx: &mpsc::Receiver<In>| loop {
+        match rx.recv() {
+            Ok(In::Event(_) | In::Reply(..)) => {}
+            Ok(In::Reload(_, done)) => {
+                let _ = done.send(Err("the script is not running".into()));
+            }
+            Ok(In::Shutdown) | Err(_) => return,
+        }
+    };
     // `new` reports its own failure through the sink.
     let Ok(mut js) = Js::new(options, sink) else {
         drain(&rx);
@@ -317,6 +404,10 @@ fn js_thread(
                 js.flush(Some(id));
             }
             In::Reply(call, result) => js.reply(call, result),
+            In::Reload(app, done) => {
+                let r = js.reload(&app);
+                let _ = done.send(r);
+            }
             In::Shutdown => {
                 js.close();
                 return;
@@ -365,7 +456,7 @@ impl<F: FnMut(Outbound)> Js<F> {
 
     /// Installs the host functions and the prelude, then runs the bundle. False when it threw.
     fn boot(&mut self, script: &Script, shared: Shared) -> bool {
-        let source = match script.load() {
+        let parts = match load(script) {
             Ok(s) => s,
             Err(e) => {
                 (self.sink)(Outbound::Failed(e));
@@ -377,6 +468,7 @@ impl<F: FnMut(Outbound)> Js<F> {
         let out = self.out.clone();
         let calls = self.calls.clone();
         let fns = self.options.host.clone();
+        let hot_mount = self.options.hot;
         self.arm(self.options.startup_limit);
         let result = self.ctx.with(|ctx| -> Result<(), String> {
             let host = || -> rquickjs::Result<()> {
@@ -384,7 +476,7 @@ impl<F: FnMut(Outbound)> Js<F> {
                 g.set(
                     "__log",
                     Function::new(ctx.clone(), move |level: String, msg: String| {
-                        log(Level::parse(&level), &msg)
+                        log(Level::parse(&level), &remapped(&msg))
                     })?,
                 )?;
                 g.set(
@@ -468,15 +560,14 @@ impl<F: FnMut(Outbound)> Js<F> {
                     )?,
                 )?;
                 g.set("__rune_host", bridge)?;
-                ctx.eval::<(), _>(PRELUDE)
+                ctx.eval::<(), _>(PRELUDE)?;
+                ctx.eval::<(), _>(WEB)?;
+                let rune: Object = g.get("__rune")?;
+                let hot: Object = rune.get("hot")?;
+                hot.set("enabled", hot_mount)
             };
             host().map_err(|e| caught(&ctx, e))?;
-            let mut opts = EvalOptions::default();
-            opts.global = true;
-            opts.strict = false;
-            opts.filename = Some(script.name.clone());
-            ctx.eval_with_options::<(), _>(source, opts)
-                .map_err(|e| caught(&ctx, e))
+            eval_parts(&ctx, parts)
         });
         if let Err(e) = result {
             self.disarm();
@@ -487,6 +578,31 @@ impl<F: FnMut(Outbound)> Js<F> {
         self.settle_with(self.options.startup_limit);
         self.disarm();
         true
+    }
+
+    /// Evaluates `app` again and swaps its components in (see [`Reloader::hot`]).
+    fn reload(&mut self, app: &Script) -> Result<bool, String> {
+        let parts = load(app)?;
+        self.arm(self.options.startup_limit);
+        let result = self.ctx.with(|ctx| -> Result<bool, String> {
+            let hot = |method: &str| -> rquickjs::Result<Value<'_>> {
+                let rune: Object = ctx.globals().get("__rune")?;
+                let hot: Object = rune.get("hot")?;
+                let f: Function = hot.get(method)?;
+                f.call(())
+            };
+            hot("begin").map_err(|e| caught(&ctx, e))?;
+            if let Err(e) = eval_parts(&ctx, parts) {
+                let _ = hot("abort");
+                return Err(e);
+            }
+            let swapped = hot("finish").map_err(|e| caught(&ctx, e))?;
+            Ok(swapped.as_bool() == Some(true))
+        });
+        self.disarm();
+        self.settle();
+        self.flush(None);
+        result
     }
 
     fn arm(&self, budget: Duration) {
@@ -680,6 +796,59 @@ impl<F: FnMut(Outbound)> Js<F> {
     }
 }
 
+/// A loaded part: its name, source and parsed source map.
+type Loaded = (String, Vec<u8>, Option<sourcemap::SourceMap>);
+
+fn load(script: &Script) -> Result<Vec<Loaded>, String> {
+    script
+        .parts
+        .iter()
+        .map(|p| {
+            let source = p.source.load()?;
+            // A map that does not parse only costs readable positions.
+            let map = match p.map.as_ref().map(Source::load).transpose()? {
+                Some(bytes) => sourcemap::SourceMap::parse(&bytes)
+                    .map_err(|e| eprintln!("effect-rune: ignoring {}'s source map: {e}", p.name))
+                    .ok(),
+                None => None,
+            };
+            Ok((p.name.clone(), source, map))
+        })
+        .collect()
+}
+
+/// Evaluates `parts` in order in the global scope, registering their source maps first.
+fn eval_parts(ctx: &Ctx<'_>, parts: Vec<Loaded>) -> Result<(), String> {
+    for (name, source, map) in parts {
+        if let Some(map) = map {
+            MAPS.with(|m| m.borrow_mut().insert(name.clone(), map));
+        }
+        let mut opts = EvalOptions::default();
+        opts.global = true;
+        opts.strict = false;
+        opts.filename = Some(name);
+        ctx.eval_with_options::<(), _>(source, opts)
+            .map_err(|e| caught(ctx, e))?;
+    }
+    Ok(())
+}
+
+thread_local! {
+    /// The source maps of the parts this `effect-js` thread evaluated, by part name.
+    static MAPS: RefCell<HashMap<String, sourcemap::SourceMap>> = RefCell::default();
+}
+
+/// `text` with positions in mapped parts turned into source positions.
+fn remapped(text: &str) -> String {
+    MAPS.with(|m| {
+        let maps = m.borrow();
+        if maps.is_empty() {
+            return text.to_owned();
+        }
+        sourcemap::remap(text, |name| maps.get(name))
+    })
+}
+
 fn decode<T: serde::de::DeserializeOwned>(
     ctx: &Ctx<'_>,
     v: Value<'_>,
@@ -715,7 +884,7 @@ fn show<'js>(ctx: &Ctx<'js>, v: Value<'js>) -> String {
 fn caught_exception(e: &Exception<'_>) -> String {
     let msg = e.message().unwrap_or_default();
     match e.stack() {
-        Some(stack) if !stack.is_empty() => format!("{msg}\n{stack}"),
+        Some(stack) if !stack.is_empty() => format!("{msg}\n{}", remapped(&stack)),
         _ => msg,
     }
 }
