@@ -21,8 +21,8 @@ patches Rune itself uses); expect about 5 minutes. Nothing else is needed: no `.
 
 ```sh
 cargo fmt --all --check
-cargo clippy --all-targets
-cargo test                 # Rust unit tests, EffectView apply/view, every example's headless tests
+cargo clippy --all-targets -- -D warnings
+cargo test                 # Rust unit tests, EffectView apply/view, examples' and the runner's headless tests
 bun run test               # TS adapter tests (packages/effect-rune), then `cargo test --workspace`
 bun run check              # tsc --noEmit for every TS workspace
 ```
@@ -63,6 +63,41 @@ cargo run -p presets -- --script examples/presets/snap.json --snap presets.png -
 cargo run -p feed -- --script examples/feed/snap.json --snap feed.png --at 2.4 --scale 2
 cargo run -p counter -- --tree tree.json
 ```
+
+## The runner (TS-only apps)
+
+```sh
+cargo build -p effect-rune-runner                 # the CLI finds target/{release,debug} in this repo
+cd examples/todo-ts && bun run dev                # effect-rune run main.ts --watch
+bun ../../packages/effect-rune/cli/main.js run main.ts -- --snap todo.png --realtime --at 2 --scale 2
+```
+
+`--realtime` matters for `--snap` here: on Rune's virtual clock the snapshot can be taken
+before the JS thread's first commit. `EFFECT_RUNE_RUNNER=/path/to/binary` or `--runner` picks
+another runner binary. The runner's headless tests (`crates/effect-rune-runner/tests/todo.rs`)
+call the CLI with `bun` (`BUN=/path/to/bun` to override).
+
+### Packing and releasing
+
+```sh
+cargo build --release -p effect-rune-runner --features tooling   # ~34 MB, thin LTO, stripped
+node scripts/pack.mjs          # dist/npm/just-be-effect-rune-0.1.0.tgz + -darwin-<cpu>-0.1.0.tgz
+```
+
+To try them as a user would: in an empty folder, `npm init -y`, then
+`npm i <repo>/dist/npm/just-be-effect-rune-darwin-arm64-0.1.0.tgz <repo>/dist/npm/just-be-effect-rune-0.1.0.tgz effect@4.1.7 https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750`,
+copy `examples/todo-ts/{app,main}.ts` in, and `npx effect-rune run main.ts`.
+
+`.github/workflows/release.yml` is manual (Actions → release → Run workflow). It builds the
+runner on `macos-15` (arm64) and `macos-15-intel` (x64), packs all three tarballs and uploads
+them as an artifact. Publishing to npm happens only when run with `publish` checked, and needs
+an `npm` environment (add required reviewers to gate it) holding an `NPM_TOKEN` secret with
+publish rights on the `@just-be` scope. Bump the version in `Cargo.toml` and
+`packages/effect-rune/package.json` together; `pack.mjs` refuses a runner whose version differs.
+
+A custom runner crate from `effect-rune init --rust` depends on this repo by git URL, so it
+builds only once the runner is pushed; to try it before then, point its two dependencies at
+`crates/effect-rune` and `crates/effect-rune-runner` by `path`.
 
 ## Measurements
 

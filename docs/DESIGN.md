@@ -802,6 +802,101 @@ effect-rune/
   206 KB bundle, so `--watch` reload can re-evaluate from source; source maps (M4) only add parse
   time. `Harness::keys()` lists element keys and paths when writing a headless test.
 
+### M4 as built (changes to the plan above)
+
+The runner works as section 6.2 describes: `npm i @just-be/effect-rune` then
+`npx effect-rune run main.ts` opens `examples/todo-ts` from packed tarballs in a clean folder.
+What differs, and what was settled along the way:
+
+- **Crates and packages.** New `crates/effect-rune-runner`: a lib (`Runner`, `RunnerState`,
+  `services`, `config`) and the `effect-rune-runner` binary (`Runner::from_args().run()`). Kit
+  stays inside `effect-rune` (`Registry::kit()`, as in M1), so there is no `effect-rune-kit`
+  crate. There is no `packages/platform/` folder: `scripts/pack.mjs` writes the platform
+  packages from a built binary at pack time, and adds the `optionalDependencies` to the library's
+  tarball, so the repo's `package.json` names no unpublished packages.
+- **The CLI** (`packages/effect-rune/cli/`, plain JS with JSDoc types, runs under Node or Bun):
+  `run`, `bundle`, `init`, `--version`. The runner binary is found in this order: `--runner`,
+  `EFFECT_RUNE_RUNNER`, `"effectRune.runner"` in `package.json` (a binary, or a crate folder
+  that `run` builds with `cargo +<rust-toolchain.toml channel> build --release`; the explicit
+  channel beats a version manager's `RUSTUP_TOOLCHAIN`), the platform package, then this repo's
+  `target/{release,debug}`. A runner from a platform package must report the CLI's exact version
+  (`effect-rune-runner --version` prints `effect-rune-runner X protocol N`); custom runners skip
+  that check, and the `Hello` handshake still checks the protocol.
+- **Window options.** `"effectRune": { title, size, minSize, resizable, theme, appId, runner }`
+  in `package.json`, overridden by `--title`, `--size WxH`, `--min-size`, `--resizable`,
+  `--theme`, `--app-id`. `theme` is `system | light | dark` (the runner compiles in Rune's
+  default theme only; named theme crates wait until someone asks). `appId` names the config and
+  data folders. Arguments after `--` go to Rune (`--snap`, `--tree`, `--script`, `--realtime`).
+  The prebuilt runner is built with `--features tooling`, so those work in release.
+- **Bundling.** esbuild 0.28 (a dependency of the npm package): one IIFE, `es2022`, platform
+  neutral, external source map. `run` writes to the app's `node_modules/.cache/effect-rune/`
+  (else the temp folder). A `--prod` run uses production conditions and minifies. Source maps load with the script
+  (`Script::with_source_map`); `effect_rune_js::sourcemap` remaps error stacks to `app.ts:line:col`
+  in the error card and the log.
+- **`--watch` and hot reload.** The dev bundle comes in two parts: `vendor.js` (every
+  `node_modules` import, evaluated once) and `app.js` (the app's own modules, which register on
+  `__rune.hot`). The **CLI**, not the binary, watches the sources: esbuild's watch mode rebuilds
+  `app.js` and the CLI writes `reload` on the runner's stdin (the plan had the binary watching
+  the bundle file; the stdin line is simpler and has no partial-write race). The runner calls
+  `Reloader::hot`, which evaluates the new `app.js` and swaps components through
+  `@effect/ui`'s `Symbol.for("@effect/ui/hot/swap")` hook (the app is mounted with `hot: true`
+  under `--watch`). A component keeps its Model when its Model schema still accepts the old
+  value and its structure (layer, parts, subscriptions) is unchanged; otherwise the runner
+  restarts the script (a full re-run is about 20 ms) and logs `restarting`. Reload costs about
+  100–200 ms, mostly esbuild.
+- **Services** (`effect-rune/<service>.<fn>` host functions; TS in `@just-be/effect-rune`'s
+  `services.ts`, also re-exported from the root). Every call is an `Effect` failing with
+  `HostCallError` and needing `RuneHost`, which `RuneApp.run` provides.
+
+  | TS | Host functions | Rust |
+  | --- | --- | --- |
+  | `RuneHttp.request/get/post/put/patch/delete/getJson`, `text`/`bytes`/`header` | `http.request` | `ureq` 3, blocking, on the call's own thread |
+  | `RunePrefs.get/set/remove/keys`, `layerKeyValueStore` (Effect `KeyValueStore`) | `prefs.*` | `rune_core::prefs::Prefs` in the app's config dir |
+  | `RuneFiles.dirs/readText/readBytes/readJson/writeText/writeBytes/writeJson/stat/exists/list/makeDir/remove` | `files.*` | `std::fs`; `~` expands to home |
+  | `RuneFiles.openDialog/saveDialog/folderDialog` | `files.*Dialog` | Rune's native file dialogs, in `AppHandle::update` |
+  | `RuneShell.run/output` (args, cwd, env, stdin, timeout), `openUrl`, `openPath` | `shell.*` | `std::process`; `Tx::open_url`/`open_path` |
+  | `RuneClipboard.copy/read` | `clipboard.*` | Rune's clipboard, in `AppHandle::update` |
+
+  Deviations from 6.2: HTTP is a small `RuneHttp` module, not an Effect `HttpClient` layer (an
+  `HttpClient` over one host function is a thin wrapper an app can write; the module avoids
+  pinning `effect/unstable/http`). Calls run on their own threads like every host function
+  (M3), not on Rune's task pool. **Notifications are not built**: `rune-notify` needs an app
+  bundle identity on macOS that `effect-rune run` does not have; they belong with packaging (M7).
+  Bytes cross as base64 (`effect/encoding/Base64`).
+- **`Runner`** is the builder both the binary and custom runners use: `Runner::from_args()` or
+  `Runner::new(config)`, then `.registry(fn() -> Registry<RunnerState>)` (default
+  `Registry::kit`), `.host_functions(|h| h.add(...))`, `.without_services()`, `.dirs_root(path)`
+  (tests), and `.run()` or `.app()`. It sets `with_reader`, so `virtualList` uses
+  `virtual_rows`. `effect-rune init --rust` writes such a crate (`runner/`) with Rune's
+  `[patch.crates-io]` block (a dependency's patches do not reach the app's workspace), the
+  `tooling` feature and `rust-toolchain.toml`; it builds and runs the scaffolded app (checked
+  against path dependencies; the git URLs need the repo pushed). Section 6.2's
+  `.register(view)` / `.host_async(name, f)` became `.registry(fn)` / `.host_functions(f)`.
+- **`examples/todo-ts`**: TS only (excluded from the Cargo workspace). Todos with add, toggle,
+  delete, filter (`All`/`Active`/`Done`), clear done, persisted to `todos.json` in the data dir
+  through `RuneFiles`, and "Show file" through `RuneShell.openPath`. Rows use enter/exit motion.
+  `bun run start` / `bun run dev` in its folder.
+- **Distribution.** `scripts/pack.mjs` packs `@just-be/effect-rune` and
+  `@just-be/effect-rune-<os>-<cpu>` (the binary in `bin/`) into `dist/npm/`; it never
+  publishes. `.github/workflows/release.yml` (manual `workflow_dispatch`) builds the runner on
+  `macos-15` (arm64) and `macos-15-intel` (x64), packs, uploads the tarballs as artifacts, and
+  publishes only with `publish: true`, the `npm` environment's approval and an `NPM_TOKEN`
+  secret. Nothing is published yet. Workspace and npm versions are `0.1.0`; release builds use
+  thin LTO and strip. **Size**: the arm64 runner is 34 MB (16 MB as a tarball), larger than the
+  20–30 MB guess, mostly Rune (wgpu, text shaping, Kit) plus QuickJS; no themes to split out.
+- **Tests added in M4**: runner `config` and `services` unit tests (argv parsing, files,
+  `~`, shell output/timeout, HTTP round trip against a local server, prefs round trip);
+  `crates/effect-rune-runner/tests/todo.rs` (headless: add/toggle/remove/persist through the
+  real CLI bundle; a view edit hot-swaps and keeps the Model, a Model-schema edit restarts);
+  `effect_rune_js::sourcemap` unit tests; `packages/effect-rune/test/services.test.ts` (8,
+  against a fake host). Rows in todo-ts use `enter: "slide-down fade"`, `exit: "fade"`.
+- **For M5 (Windows, Linux)**: the CLI already picks `@just-be/effect-rune-<platform>-<arch>`
+  and `.exe`; add the targets to `PLATFORMS` in `scripts/pack.mjs` and the release matrix
+  (Linux needs Rune's system packages on the runner image). `std::process` shell calls, `~`
+  expansion and `Tx::open_path` are the platform-specific services to check. On macOS,
+  `--snap` needs `--realtime` for the todo app: on virtual time the first frames run before the
+  JS thread's first commit lands.
+
 ### Risks
 
 1. **`@effect/ui` is pre-release and moving.** It ships only as `pkg.pr.new` builds; the one we
@@ -822,8 +917,7 @@ effect-rune/
    flags, `package.json` options and protocol version become a contract with TS-only apps, and
    every release needs prebuilt binaries for five platform targets. Version skew between the npm
    adapter and a binary is caught by the `Hello` handshake and the exact-version check, but only at
-   runtime. Binary size is unknown until M4 (Rune + Kit + themes + QuickJS; Rune does not publish a
-   size); Linux binaries need the system's Vulkan/GL and Wayland or X11 libraries. Mitigation:
+   runtime. The macOS arm64 binary is 34 MB (16 MB packed; M4); Linux binaries need the system's Vulkan/GL and Wayland or X11 libraries. Mitigation:
    keep the service set small, version the protocol, measure size in M4 and drop themes into
    features if it is large.
 
