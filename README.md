@@ -2,9 +2,10 @@
 
 Render Effect UI components in native Rust apps with [Rune](https://github.com/anomalyco/rune). The Rune counterpart of [effect-swiftui](https://github.com/tanvesh01/effect-swiftui).
 
-Status: M4 (the macOS runner): TS-only apps run with `npx effect-rune run app.ts`, no Rust
-needed, with `--watch` hot reload and standard services (HTTP, preferences, files, shell,
-clipboard, dialogs). The macOS library (M1–M3) is complete. See [docs/DESIGN.md](docs/DESIGN.md)
+Status: M5 (Windows and Linux): TS-only apps run with `npx effect-rune run app.ts`, no Rust
+needed, on macOS (arm64, x64), Linux (x64, arm64; glibc 2.35+) and Windows (x64), with
+`--watch` hot reload and standard services (HTTP, preferences, files, shell, clipboard,
+dialogs). CI checks all three systems. See [docs/DESIGN.md](docs/DESIGN.md)
 for the design and plan, and [CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks.
 
 ![The todo-ts example, after a hot reload kept its Model](docs/screenshots/m4-todo-hot-reload.png)
@@ -20,7 +21,10 @@ npx effect-rune run main.ts --watch    # rebuild on save; Models are kept where 
 
 Not on npm yet: build the tarballs with `node scripts/pack.mjs` (after
 `cargo build --release -p effect-rune-runner --features tooling`) and install
-`dist/npm/just-be-effect-rune-0.1.0.tgz` plus the platform tarball. Window options come from
+`dist/npm/just-be-effect-rune-0.1.0.tgz` plus the platform tarball
+(`-darwin-arm64`, `-darwin-x64`, `-linux-x64-gnu`, `-linux-arm64-gnu`, `-win32-x64-msvc`; npm
+picks the one for the machine). On Linux the runner needs Vulkan (`libvulkan1`, and
+`mesa-vulkan-drivers` where there is no GPU driver), `libxkbcommon` and X11 or Wayland. Window options come from
 `"effectRune": { "title", "size", "minSize", "resizable", "theme", "appId" }` in `package.json`
 (or `--title`, `--size 520x640`, ...). Services are Effects from `@just-be/effect-rune`:
 `RuneHttp`, `RunePrefs` (and a `KeyValueStore` layer), `RuneFiles`, `RuneShell`,
@@ -55,4 +59,6 @@ its own thread; Rune draws it natively.
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
 | `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload |
-| `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<os>-<cpu>` |
+| `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
+| `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |
+| `scripts/linux.sh` | Runs a command in the Linux Docker image (`scripts/linux.Dockerfile`) |

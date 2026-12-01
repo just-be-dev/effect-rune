@@ -17,6 +17,21 @@ Set `BUN=/path/to/bun` if `bun` is not on `PATH`.
 The first `cargo build` compiles Rune from git (rev pinned in `Cargo.toml`, with the crates-io
 patches Rune itself uses); expect about 5 minutes. Nothing else is needed: no `.env`, no services.
 
+### Per platform
+
+- **macOS**: Xcode command line tools. Rendering uses Metal.
+- **Linux** (glibc): a C toolchain, `pkg-config`, and Rune's system packages. On Debian/Ubuntu:
+  `sudo apt-get install build-essential pkg-config libxkbcommon-dev libvulkan1
+  mesa-vulkan-drivers libfontconfig1`. Rendering is Vulkan (wgpu); without a GPU, Mesa's
+  lavapipe (`mesa-vulkan-drivers`) renders headless runs and windows. The runner links only
+  glibc and loads X11 or Wayland, `libxkbcommon`, `libvulkan` and fontconfig at run time.
+- **Windows**: the MSVC toolchain (Visual Studio Build Tools, "Desktop development with C++"),
+  `rustup`'s default `x86_64-pc-windows-msvc`. Rendering is D3D12, with WARP (software) when
+  there is no GPU. Run the commands below from Git Bash or PowerShell; `.gitattributes` keeps
+  LF line endings in the checkout.
+
+No platform needs libclang: `rquickjs-sys` ships pregenerated bindings for every desktop target.
+
 ## Checks
 
 ```sh
@@ -27,8 +42,11 @@ bun run test               # TS adapter tests (packages/effect-rune), then `carg
 bun run check              # tsc --noEmit for every TS workspace
 ```
 
-CI (`.github/workflows/ci.yml`, macOS) runs the same, with `cargo clippy -- -D warnings` and a
-check that the generated protocol TS is committed.
+CI (`.github/workflows/ci.yml`) runs the same on `macos-15`, `ubuntu-24.04` and `windows-2025`,
+with `cargo clippy -- -D warnings`, a check that the generated protocol TS is committed, and
+the install smoke test (`scripts/smoke.mjs`, below) against each platform's debug runner. The
+workflows install Rust with `rustup` from `rust-toolchain.toml` and Bun from `package.json`'s
+`packageManager`; keep those and `mise.toml` in step.
 
 Headless tests drive a real bundle on the `effect-js` thread against a headless Rune runtime
 through `effect_rune_js::testing::Harness` (dev-dependency with `features = ["testing"]`). The
@@ -81,16 +99,27 @@ call the CLI with `bun` (`BUN=/path/to/bun` to override).
 
 ```sh
 cargo build --release -p effect-rune-runner --features tooling   # ~34 MB, thin LTO, stripped
-node scripts/pack.mjs          # dist/npm/just-be-effect-rune-0.1.0.tgz + -darwin-<cpu>-0.1.0.tgz
+node scripts/pack.mjs          # dist/npm/just-be-effect-rune-0.1.0.tgz + -<platform>-0.1.0.tgz
+node scripts/smoke.mjs         # install both in a temp folder, run todo-ts headless, check it
 ```
 
-To try them as a user would: in an empty folder, `npm init -y`, then
-`npm i <repo>/dist/npm/just-be-effect-rune-darwin-arm64-0.1.0.tgz <repo>/dist/npm/just-be-effect-rune-0.1.0.tgz effect@4.1.7 https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750`,
-copy `examples/todo-ts/{app,main}.ts` in, and `npx effect-rune run main.ts`.
+Platform names (`darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`,
+`win32-x64-msvc`) live in `packages/effect-rune/cli/platform.js`, which the CLI and `pack.mjs`
+share. `pack.mjs --runner <binary> --platform <name>` packs another platform's binary; it runs
+`--version` on it only when it can run here.
+
+`scripts/smoke.mjs` is what a user does: in an empty temp folder it `npm install`s the library
+and this machine's platform tarball (plus `effect` and `@effect/ui` from the registry), copies
+`examples/todo-ts/{app,main}.ts` in, and runs `npx effect-rune run main.ts -- --script ...
+--realtime --tree ...` headless: three todos added, the second ticked. It checks the element
+tree (`2 items left`, `Clear done (1)`) and the saved `todos.json` (data folders go under
+`RUNE_DIRS_ROOT` in the temp folder). `--snap out.png` saves a picture, `--keep` the folder.
 
 `.github/workflows/release.yml` is manual (Actions → release → Run workflow). It builds the
-runner on `macos-15` (arm64) and `macos-15-intel` (x64), packs all three tarballs and uploads
-them as an artifact. Publishing to npm happens only when run with `publish` checked, and needs
+runner on `macos-15` (darwin-arm64), `macos-15-intel` (darwin-x64), `ubuntu-22.04`
+(linux-x64-gnu), `ubuntu-22.04-arm` (linux-arm64-gnu) and `windows-2025` (win32-x64-msvc),
+runs the smoke test on each, then packs all six tarballs and uploads them as an artifact.
+Ubuntu 22.04 sets the Linux runners' glibc floor at 2.35. Publishing to npm happens only when run with `publish` checked, and needs
 an `npm` environment (add required reviewers to gate it) holding an `NPM_TOKEN` secret with
 publish rights on the `@just-be` scope. Bump the version in `Cargo.toml` and
 `packages/effect-rune/package.json` together; `pack.mjs` refuses a runner whose version differs.
@@ -98,6 +127,32 @@ publish rights on the `@just-be` scope. Bump the version in `Cargo.toml` and
 A custom runner crate from `effect-rune init --rust` depends on this repo by git URL, so it
 builds only once the runner is pushed; to try it before then, point its two dependencies at
 `crates/effect-rune` and `crates/effect-rune-runner` by `path`.
+
+### Linux in Docker (from a Mac)
+
+`scripts/linux.Dockerfile` is an Ubuntu image with Rune's packages, lavapipe, Xvfb and the pinned
+Rust, Bun and Node; `scripts/linux.sh` runs a command in it with this checkout at `/work` and
+Linux's `target/`, `node_modules` and Cargo caches in Docker volumes (the Mac's are untouched).
+On Apple silicon that is `linux-arm64-gnu`.
+
+```sh
+docker build -t effect-rune-linux -f scripts/linux.Dockerfile scripts
+scripts/linux.sh bash -c 'bun install && cargo test'
+scripts/linux.sh bash -c 'cargo build --release -p effect-rune-runner --features tooling &&
+  node scripts/pack.mjs --out /tmp/pack && node scripts/smoke.mjs --tarballs /tmp/pack'
+# a real window, on a virtual X display:
+scripts/linux.sh xvfb-run -a node packages/effect-rune/cli/main.js run examples/todo-ts/main.ts
+```
+
+`--build-arg UBUNTU=22.04` (tag it `effect-rune-linux:22.04`) matches the release builds' glibc.
+
+### Windows from a Mac
+
+There is no local Windows run; CI is the check. `cargo clippy --target x86_64-pc-windows-gnu`
+type-checks the `cfg(windows)` code (the same paths as MSVC) with [zig](https://ziglang.org) as
+the C compiler for QuickJS: `rustup target add x86_64-pc-windows-gnu`, then point
+`CC_x86_64_pc_windows_gnu` at a wrapper that runs `zig cc -target x86_64-windows-gnu` with the
+`--target=` argument removed, and `AR_x86_64_pc_windows_gnu` at one running `zig ar`.
 
 ## Measurements
 

@@ -5,10 +5,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -17,21 +21,58 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  macos:
-    runs-on: macos-15
-    timeout-minutes: 60
+  check:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            os: macos-15
+          - platform: linux-x64-gnu
+            os: ubuntu-24.04
+          - platform: win32-x64-msvc
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v5
-
-      # Rust 1.99.1 (Rune's pin) and Bun 1.3.14 from mise.toml.
-      - uses: jdx/mise-action@v2
         with:
-          cache: true
+          persist-credentials: false
 
-      # mise installs the toolchain without rust-toolchain.toml's
-      # components; add them explicitly.
-      - name: rustfmt and clippy
-        run: rustup component add rustfmt clippy
+      # Rune's system packages: libxkbcommon (winit), Vulkan (wgpu's
+      # Linux backend) with Mesa's lavapipe for headless rendering
+      # without a GPU, fontconfig for system fonts.
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libvulkan1 mesa-vulkan-drivers libfontconfig1
+
+      # rust-toolchain.toml pins Rune's toolchain (1.99.1) with clippy
+      # and rustfmt; rustup installs it.
+      - name: Rust
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs \
+              | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install || rustup show
+          rustc --version
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       # ~/.cargo (registry, Rune's git checkout) and target/, keyed on
       # Cargo.lock, which holds the Rune rev: a Rune bump rebuilds it,
@@ -49,10 +90,10 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      # Unit tests, EffectView apply/view, and every example's headless
-      # tests (the real bundle on the effect-js thread against a headless
-      # Rune runtime). Also regenerates the TS protocol types (ts-rs),
-      # checked below.
+      # Unit tests, EffectView apply/view, the services, and every
+      # example's headless tests (the real bundle on the effect-js thread
+      # against a headless Rune runtime). Also regenerates the TS protocol
+      # types (ts-rs), checked below.
       - name: cargo test
         run: cargo test
 
@@ -64,3 +105,24 @@ jobs:
 
       - name: typecheck
         run: bun run check
+
+      # The install smoke test (scripts/smoke.mjs): pack the library and
+      # this platform's runner (the debug build, which has Rune's
+      # tooling), npm-install them in an empty folder, and run todo-ts
+      # with `npx effect-rune run` under a script that adds three todos
+      # and ticks one; it checks the element tree and the saved file.
+      - name: install smoke test
+        run: |
+          cargo build -p effect-rune-runner
+          exe=""; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          node scripts/pack.mjs --runner "target/debug/effect-rune-runner$exe" \
+            --platform ${{ matrix.platform }} --out dist/npm
+          node scripts/smoke.mjs --tarballs dist/npm \
+            --snap "smoke-${{ matrix.platform }}.png"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-${{ matrix.platform }}
+          path: smoke-*.png
+          if-no-files-found: ignore

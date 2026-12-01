@@ -171,7 +171,8 @@ precompilation; the test is there to re-measure when bundles grow.
 ### Building
 
 `rquickjs` with features `futures` (Promise ↔ Rust future for host functions) and `bindgen` (needed
-when cross-compiling, including iOS). The iOS build needs `IPHONEOS_DEPLOYMENT_TARGET` set, or
+when cross-compiling, including iOS; since M5 only on iOS, where rquickjs-sys has no
+pregenerated bindings, so desktop builds need no libclang). The iOS build needs `IPHONEOS_DEPLOYMENT_TARGET` set, or
 linking fails.
 
 ## 3. Protocol
@@ -896,6 +897,81 @@ What differs, and what was settled along the way:
   expansion and `Tx::open_path` are the platform-specific services to check. On macOS,
   `--snap` needs `--realtime` for the todo app: on virtual time the first frames run before the
   JS thread's first commit lands.
+
+### M5 as built (changes to the plan above)
+
+The runner ships for five platforms and CI checks three systems. Verified locally on macOS
+(arm64) and on Linux arm64 (Ubuntu 24.04 and 22.04 in Docker); Windows is type-checked locally
+through the `x86_64-pc-windows-gnu` target and built, tested and smoke-tested only in CI.
+
+- **Platform names.** `packages/effect-rune/cli/platform.js` lists them once, for the CLI and
+  `scripts/pack.mjs`: `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`,
+  `win32-x64-msvc` (each with its os, cpu, Rust target and `.exe`). Linux and Windows names carry
+  the libc/ABI the way esbuild and Biome do, so a musl package can come later without a rename.
+  The CLI asks for `@just-be/effect-rune-<hostPlatform()>` (glibc is detected from
+  `process.report`'s `glibcVersionRuntime`; on musl the error lists the prebuilt platforms and
+  says to build one). Platform packages set `os`, `cpu` and, on Linux, `libc: ["glibc"]`, so npm
+  installs only the matching one.
+- **Packing.** `pack.mjs --runner <binary> --platform <name>` packs any platform's binary
+  (`bin/effect-rune-runner.exe` on Windows). It runs `--version` on a binary only when it can run
+  here (this machine's platform, or either macOS architecture on macOS through Rosetta); the
+  release jobs check each binary on its own runner first.
+- **Install smoke test** (`scripts/smoke.mjs`), the "todo-ts runs from `npx effect-rune run`"
+  check: in an empty temp folder, `npm install` the library tarball, this machine's platform
+  tarball, `effect` and `@effect/ui`; copy todo-ts's `app.ts`/`main.ts` and its `effectRune`
+  options; run `npx effect-rune run main.ts -- --script <json> --realtime --tree <out>`
+  headless. The script clicks the draft field, types and submits three todos, and ticks the
+  second. The test reads Rune's `--tree` JSON (the three labels, `2 items left`,
+  `Clear done (1)`) and the `todos.json` the app saved through `RuneFiles`, with data folders
+  under `RUNE_DIRS_ROOT` in the temp folder. **Deviation**: it checks the tree and the file, not
+  pixels; Metal, lavapipe and WARP rasterize text differently, so `--snap` pictures are uploaded
+  as CI artifacts for a person to look at, not diffed.
+- **CI** (`ci.yml`): one job per system: `macos-15`, `ubuntu-24.04`, `windows-2025` (fmt, clippy
+  `-D warnings`, `cargo test`, generated-types check, `bun test`, typecheck, then the smoke test
+  against the debug runner, which has Rune's tooling and optimised dependencies). The workflows
+  install Rust with `rustup` from `rust-toolchain.toml` and Bun with `oven-sh/setup-bun` from
+  `packageManager`, instead of `jdx/mise-action`: one way on all three systems, without relying
+  on mise's Windows support. `mise.toml` stays the local setup. `.gitattributes` forces LF
+  checkouts so generated files compare equal on Windows.
+- **Release** (`release.yml`): a job per platform on `macos-15`, `macos-15-intel`,
+  `ubuntu-22.04`, `ubuntu-22.04-arm` (GitHub's arm64 runners, available to private repos) and
+  `windows-2025`. Each builds `--release --features tooling` natively (no cross-compiling),
+  prints `--version`, packs its own tarballs and runs the smoke test; then one job packs all six
+  tarballs, and `publish` (still manual and gated) publishes the platform packages before the
+  library. Ubuntu 22.04 puts the Linux runners' glibc floor at 2.35 (Ubuntu 22.04+, Debian 12+,
+  Fedora 36+); a 24.04 build needs 2.39.
+- **Linux runtime.** The runner links only glibc (`libc`, `libm`, `libgcc_s`). winit and wgpu
+  load X11 (`libX11`, `libXcursor`, `libXi`) or Wayland, `libxkbcommon`, `libvulkan` and
+  fontconfig at run time, so the platform package has no install-time dependencies, and a
+  machine without them fails at window creation with the loader's message. Vulkan is wgpu's
+  Linux backend; Mesa's lavapipe (`mesa-vulkan-drivers`) renders headless runs and windows with
+  no GPU. A windowed run under Xvfb + lavapipe was checked in Docker (the todo window at its
+  `package.json` size). Linux arm64 headless frames run around 7–15 ms on lavapipe in Docker,
+  against 0.2 ms on Metal.
+- **Services per platform.** Nothing in the services needed `cfg`; each leans on `std` or Rune:
+
+  | Service | macOS | Linux | Windows |
+  | --- | --- | --- | --- |
+  | `RuneShell.run` | `std::process::Command`, no shell: the app passes `sh -c` or `cmd /C` itself | same | same; `.exe` found on `PATH` |
+  | `~` (files, shell cwd and command) | `rune::dirs::home()` (`HOME`) | same | `USERPROFILE`; `~\` too |
+  | `RunePrefs`, data dir (`todos.json`) | `~/Library/Application Support/<appId>` | `$XDG_CONFIG_HOME` / `$XDG_DATA_HOME` (`~/.config`, `~/.local/share`) | `%APPDATA%\<appId>` |
+  | `openPath` / `openUrl` | Rune: Finder / default browser | session file manager or the OpenURI portal | Explorer / `ShellExecute` |
+  | file dialogs | rfd (AppKit) | XDG desktop portal FileChooser over D-Bus (needs a portal, e.g. `xdg-desktop-portal-gtk`) | rfd (common dialogs) |
+
+  `expand` became `rune::dirs::home()`-based (it was `HOME` only, which is unset on most Windows
+  machines). The shell test runs `/bin/sh` + `sleep` on Unix and `cmd /C` + `ping` on Windows
+  (`timeout.exe` refuses redirected stdin). Dialogs and open-path/URL need a desktop session, so
+  they are not exercised in CI on any platform.
+- **QuickJS bindings.** `rquickjs` no longer enables `bindgen`: `rquickjs-sys` 0.15 ships
+  pregenerated bindings for every desktop target here, so no platform needs libclang (section
+  2.1). iOS (M6) has none and adds `bindgen` for `cfg(target_os = "ios")`.
+- **Local tooling.** `scripts/linux.Dockerfile` + `scripts/linux.sh` (Linux in Docker, with
+  volumes for `target/`, `node_modules` and Cargo's caches); Windows is checked from a Mac with
+  `cargo clippy --target x86_64-pc-windows-gnu` and zig as the C compiler (CONTRIBUTING.md).
+- **For M6 (iOS, Android)**: platform names extend `platform.js`, but mobile apps do not run
+  through `npx`; the packaging work (M7) is the closer model. `rquickjs` needs `bindgen` (and
+  libclang in CI) on iOS. Rune's dirs and open-URL code already cover mobile. The smoke test's
+  tree check is the pattern to reuse for simulator/emulator runs.
 
 ### Risks
 
