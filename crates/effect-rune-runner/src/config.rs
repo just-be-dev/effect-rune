@@ -205,12 +205,17 @@ mod tests {
         assert_eq!(c.size, (800.0, 600.0));
         assert!(c.resizable && !c.watch);
         assert!(run(&[]).unwrap_err().contains("no bundle"));
-        assert!(run(&["--size", "big", "a.js"]).unwrap_err().contains("bad size"));
-        assert!(run(&["--nope", "a.js"]).unwrap_err().contains("unknown option"));
-        assert!(run(&["--title"]).unwrap_err().contains("needs a value"));
-        assert_eq!(
-            parse(["--version".to_string()]).unwrap(),
-            Command::Version
+        assert!(
+            run(&["--size", "big", "a.js"])
+                .unwrap_err()
+                .contains("bad size")
         );
+        assert!(
+            run(&["--nope", "a.js"])
+                .unwrap_err()
+                .contains("unknown option")
+        );
+        assert!(run(&["--title"]).unwrap_err().contains("needs a value"));
+        assert_eq!(parse(["--version".to_string()]).unwrap(), Command::Version);
     }
 }

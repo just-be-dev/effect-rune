@@ -24,15 +24,25 @@ use serde_json::Value;
 pub struct ServiceConfig {
     /// Names the app's folders (`AppDirs`) and its preferences file.
     pub app_id: String,
-    /// The preferences file; `None` uses `Prefs::open(app_id)` (the platform's config folder).
-    pub prefs_path: Option<PathBuf>,
+    /// Keeps the app's folders (`config`, `data`, `cache`, `logs`) under this one, with the
+    /// preferences in `config/prefs.json`, instead of the platform's (tests, sandboxes).
+    pub root: Option<PathBuf>,
+}
+
+impl ServiceConfig {
+    fn prefs(&self) -> Prefs {
+        match &self.root {
+            Some(r) => Prefs::at(r.join("config").join("prefs.json")),
+            None => Prefs::open(&self.app_id),
+        }
+    }
 }
 
 /// Adds every standard service to `host`.
 pub fn install(host: HostFunctions, config: &ServiceConfig) -> HostFunctions {
     let host = http(host);
     let host = prefs(host, config);
-    let host = files(host, &config.app_id);
+    let host = files(host, config);
     shell(host)
 }
 
@@ -89,7 +99,10 @@ pub fn install_ui<S: 'static>(
     for (name, kind) in [
         ("effect-rune/files.openDialog", rune::FileDialogKind::Open),
         ("effect-rune/files.saveDialog", rune::FileDialogKind::Save),
-        ("effect-rune/files.folderDialog", rune::FileDialogKind::Folder),
+        (
+            "effect-rune/files.folderDialog",
+            rune::FileDialogKind::Folder,
+        ),
     ] {
         let h = handle.clone();
         host = host.add_blocking(name, move |d: DialogArg| {
@@ -193,7 +206,10 @@ pub fn http_request(r: HttpRequest) -> Result<HttpResponse, String> {
     }
     let body = match (r.body, r.body_base64) {
         (Some(text), _) => Some(text.into_bytes()),
-        (None, Some(b64)) => Some(B64.decode(b64).map_err(|e| format!("bad base64 body: {e}"))?),
+        (None, Some(b64)) => Some(
+            B64.decode(b64)
+                .map_err(|e| format!("bad base64 body: {e}"))?,
+        ),
         (None, None) => None,
     };
     let response = match body {
@@ -205,7 +221,12 @@ pub fn http_request(r: HttpRequest) -> Result<HttpResponse, String> {
     let headers = response
         .headers()
         .iter()
-        .map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        .map(|(k, v)| {
+            (
+                k.as_str().to_owned(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
         .collect();
     let bytes = response
         .body_mut()
@@ -244,10 +265,7 @@ struct Set {
 }
 
 fn prefs(host: HostFunctions, config: &ServiceConfig) -> HostFunctions {
-    let store = Arc::new(Mutex::new(match &config.prefs_path {
-        Some(p) => Prefs::at(p),
-        None => Prefs::open(&config.app_id),
-    }));
+    let store = Arc::new(Mutex::new(config.prefs()));
     let (get, set, remove, keys) = (store.clone(), store.clone(), store.clone(), store);
     host.add_blocking("effect-rune/prefs.get", move |k: Key| {
         Ok::<_, String>(get.lock().map_err(|e| e.to_string())?.get::<Value>(&k.key))
@@ -391,15 +409,19 @@ fn list(p: PathArg) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
-fn files(host: HostFunctions, app_id: &str) -> HostFunctions {
-    let dirs = AppDirs::new(app_id).map(|d| {
+fn files(host: HostFunctions, config: &ServiceConfig) -> HostFunctions {
+    let dirs = AppDirs::new(&config.app_id).map(|d| {
+        let under = |name: &str, p: &Path| match &config.root {
+            Some(r) => r.join(name),
+            None => p.to_path_buf(),
+        };
         [
-            ("config", Some(d.config())),
-            ("data", Some(d.data())),
-            ("cache", Some(d.cache())),
-            ("logs", Some(d.logs())),
-            ("home", d.home()),
-            ("downloads", d.downloads()),
+            ("config", Some(under("config", d.config()))),
+            ("data", Some(under("data", d.data()))),
+            ("cache", Some(under("cache", d.cache()))),
+            ("logs", Some(under("logs", d.logs()))),
+            ("home", d.home().map(Path::to_path_buf)),
+            ("downloads", d.downloads().map(Path::to_path_buf)),
         ]
         .into_iter()
         .filter_map(|(k, p)| Some((k, p?.display().to_string())))
@@ -430,7 +452,9 @@ fn files(host: HostFunctions, app_id: &str) -> HostFunctions {
         match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io_err("removing", &path)(e)),
-            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path).map_err(io_err("removing", &path)),
+            Ok(m) if m.is_dir() => {
+                std::fs::remove_dir_all(&path).map_err(io_err("removing", &path))
+            }
             Ok(_) => std::fs::remove_file(&path).map_err(io_err("removing", &path)),
         }
     })
@@ -479,7 +503,9 @@ pub fn shell_run(r: ShellRun) -> Result<ShellOutput, String> {
     if let Some(cwd) = &r.cwd {
         cmd.current_dir(expand(cwd));
     }
-    let mut child = cmd.spawn().map_err(|e| format!("running {}: {e}", r.command))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("running {}: {e}", r.command))?;
     if let (Some(input), Some(mut stdin)) = (r.stdin, child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = stdin.write_all(input.as_bytes());
@@ -532,10 +558,8 @@ mod tests {
     use std::net::TcpListener;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "effect-rune-runner-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("effect-rune-runner-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -650,12 +674,12 @@ mod tests {
     #[test]
     fn prefs_round_trip_through_host_functions() {
         let dir = temp("prefs");
-        let file = dir.join("prefs.json");
+        let file = dir.join("config").join("prefs.json");
         let host = prefs(
             HostFunctions::new(),
             &ServiceConfig {
                 app_id: "test".into(),
-                prefs_path: Some(file.clone()),
+                root: Some(dir.clone()),
             },
         );
         assert_eq!(

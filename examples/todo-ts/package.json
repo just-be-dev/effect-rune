@@ -1,0 +1,31 @@
+{
+  "name": "@effect-rune-examples/todo-ts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "effect-rune run main.ts",
+    "dev": "effect-rune run main.ts --watch",
+    "check": "tsc --noEmit -p ."
+  },
+  "effectRune": {
+    "title": "Todos",
+    "size": [
+      520,
+      640
+    ],
+    "minSize": [
+      380,
+      360
+    ],
+    "appId": "dev.effect-rune.todo"
+  },
+  "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750",
+    "@just-be/effect-rune": "workspace:*",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "typescript": "7.0.2"
+  }
+}

@@ -123,7 +123,7 @@ pub struct Runner {
     host: HostFunctions,
     registry: fn() -> Registry<RunnerState>,
     services: bool,
-    prefs_path: Option<std::path::PathBuf>,
+    dirs_root: Option<std::path::PathBuf>,
 }
 
 impl Runner {
@@ -133,7 +133,7 @@ impl Runner {
             host: HostFunctions::new(),
             registry: Registry::kit,
             services: true,
-            prefs_path: None,
+            dirs_root: None,
         }
     }
 
@@ -179,16 +179,19 @@ impl Runner {
         self
     }
 
-    /// Keeps preferences in this file instead of the platform's config folder (tests).
-    pub fn prefs_path(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.prefs_path = Some(path.into());
+    /// Keeps the app's folders and preferences under `root` instead of the platform's (tests);
+    /// see [`ServiceConfig::root`].
+    pub fn dirs_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.dirs_root = Some(root.into());
         self
     }
 
     /// The bundle: every part, in order.
     pub fn script(&self) -> Script {
         let mut parts = self.config.parts.iter().map(Script::file);
-        let first = parts.next().unwrap_or_else(|| Script::bytes("empty.js", &b""[..]));
+        let first = parts
+            .next()
+            .unwrap_or_else(|| Script::bytes("empty.js", &b""[..]));
         parts.fold(first, Script::then)
     }
 
@@ -206,7 +209,7 @@ impl Runner {
                 self.host.clone(),
                 &ServiceConfig {
                     app_id: self.config.app_id.clone(),
-                    prefs_path: self.prefs_path.clone(),
+                    root: self.dirs_root.clone(),
                 },
             )
         } else {

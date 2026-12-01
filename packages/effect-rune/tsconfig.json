@@ -4,7 +4,9 @@
     "module": "preserve",
     "moduleResolution": "bundler",
     "lib": ["es2022"],
-    "types": ["bun"],
+    "types": ["bun", "node"],
+    "allowJs": true,
+    "checkJs": true,
     "strict": true,
     "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
@@ -14,5 +16,5 @@
     "verbatimModuleSyntax": true,
     "noEmit": true
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "cli"]
 }
