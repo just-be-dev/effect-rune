@@ -2,7 +2,8 @@
 
 Render Effect UI components in native Rust apps with [Rune](https://github.com/anomalyco/rune). The Rune counterpart of [effect-swiftui](https://github.com/tanvesh01/effect-swiftui).
 
-Status: M6 (iOS): the library runs in native iOS apps; the counter runs on the iOS simulator
+Status: M7 (packaging): `npx effect-rune package app.ts` makes a signed macOS `.app`, a Windows
+MSI or a Linux AppImage, and packaged apps get notifications (`RuneNotify`). M6 (iOS): the library runs in native iOS apps; the counter runs on the iOS simulator
 (`examples/counter-ios`, an Xcode project). M5: TS-only apps run with `npx effect-rune run app.ts`, no Rust
 needed, on macOS (arm64, x64), Linux (x64, arm64; glibc 2.35+) and Windows (x64), with
 `--watch` hot reload and standard services (HTTP, preferences, files, shell, clipboard,
@@ -37,6 +38,25 @@ picks the one for the machine). On Linux the runner needs Vulkan (`libvulkan1`, 
 cargo build -p effect-rune-runner && cd examples/todo-ts && bun run dev
 ```
 
+### Packaging an app
+
+```sh
+npx effect-rune package main.ts     # dist/<Name>-<version>-macos-arm64.zip (a signed .app)
+                                    # Windows: dist/<Name>-<version>-x64.msi
+                                    # Linux:   dist/<Name>-<version>-x86_64.AppImage
+```
+
+Each platform builds its own format (the runner is a native binary). Metadata comes from
+`package.json`: `"effectRune": { "title", "appId", "icon", "publisher", "category" }` plus the
+package's `version` and `description`; the icon is a square PNG (1024 px is best), turned into
+`.icns`, `.ico` and a 256 px PNG with no image tools. Without one the app gets a default icon.
+On macOS the `.app` is signed ad hoc unless you pass a Developer ID (`--sign`, or
+`APPLE_SIGN_IDENTITY`) and `--notarize`; Windows needs the WiX Toolset 6
+(`dotnet tool install --global wix --version 6.0.2`), Linux `appimagetool`. Signing and the
+credentials: [CONTRIBUTING.md, "Packaging apps"](CONTRIBUTING.md#packaging-apps).
+Packaged apps can post notifications with `RuneNotify` (`post`, `remove`, `permission`,
+`clicks`).
+
 ## Rust apps: the library
 
 ```sh
@@ -64,6 +84,7 @@ its own thread; Rune draws it natively.
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
 | `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |
+| `scripts/package-smoke.mjs` | Packages todo-ts (`effect-rune package`), installs it as a user would and runs it headless (CI) |
 | `scripts/linux.sh` | Runs a command in the Linux Docker image (`scripts/linux.Dockerfile`) |
 
 ## iOS

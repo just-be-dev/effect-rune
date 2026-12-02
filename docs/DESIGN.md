@@ -583,10 +583,11 @@ All are published together with one version; the bin refuses a binary whose vers
 
 ### 6.3 Packaging a finished app
 
-Comes after the desktop platforms (M7). Until then `effect-rune run` is a dev and personal-use
-tool. `effect-rune package app.ts` will copy the runner
-binary (prebuilt or custom) and the precompiled bundle into a signed `.app` (notarized), an MSI and an
-AppImage, with the window options from `package.json` as the app's name and icon.
+`effect-rune package app.ts` (M7) copies the runner binary (prebuilt or custom) and the
+production bundle into this platform's installable: a signed `.app` (zipped; notarized when given
+credentials), a per-user MSI, or an AppImage. Name, id, version, icon and publisher come from
+`package.json` (`"effectRune"`, then the package's own fields), window options as for `run`.
+Details in "M7 as built".
 
 ## 7. Package and crate layout
 

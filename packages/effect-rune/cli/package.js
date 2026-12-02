@@ -363,10 +363,12 @@ ${files}
 /** The WiX toolset's `wix`, checked to be a version that needs no EULA acceptance (4 to 6). */
 const findWix = () => {
   const wix = process.env.WIX ?? "wix"
-  const v = has(wix)
+  const r = spawnSync(wix, ["--version"], { encoding: "utf8" })
+  const v = r.error === undefined && r.status === 0 ? r.stdout : undefined
   if (v === undefined) {
+    const why = r.error?.message ?? `exit ${r.status}: ${r.stderr.trim()}`
     throw new Error(
-      "building an MSI needs the WiX Toolset 6 (`wix` on PATH, or WIX=<path>): " +
+      `building an MSI needs the WiX Toolset 6 (\`wix\` on PATH, or WIX=<path>; \`${wix} --version\`: ${why}): ` +
         "dotnet tool install --global wix --version 6.0.2"
     )
   }

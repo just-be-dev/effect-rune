@@ -132,6 +132,67 @@ A custom runner crate from `effect-rune init --rust` depends on this repo by git
 builds only once the runner is pushed; to try it before then, point its two dependencies at
 `crates/effect-rune` and `crates/effect-rune-runner` by `path`.
 
+### Packaging apps
+
+`effect-rune package app.ts` (`packages/effect-rune/cli/package.js`, icons in `icon.js`) builds
+this platform's format from a runner binary and the production bundle. Every format holds an
+`app` folder next to the runner (`app.json` with the runner's arguments, `app.js` and its source
+map, `icon.png`), which the runner finds from its own path: `Contents/Resources/app` in a `.app`,
+`<install dir>\app` from the MSI, `usr/share/<slug>/app` in an AppImage.
+
+Tools, per platform:
+
+- **macOS**: Xcode command line tools (`codesign`, `ditto`, `xcrun notarytool`/`stapler`).
+- **Windows**: the WiX Toolset 6, `dotnet tool install --global wix --version 6.0.2` (or
+  `WIX=<path>`). WiX 4 to 6 work; WiX 7 is refused because it needs its OSMF EULA accepted
+  (`-acceptEula`), which is the user's call, not ours. `signtool` (Windows SDK) only to sign.
+- **Linux**: `appimagetool` (`APPIMAGETOOL=<path>` or on `PATH`), from
+  https://github.com/AppImage/appimagetool/releases/tag/continuous, and the `file` command,
+  which appimagetool calls. Where there is no FUSE (CI, Docker), set
+  `APPIMAGE_EXTRACT_AND_RUN=1` for both appimagetool and the AppImage it builds.
+
+```sh
+cargo build --release -p effect-rune-runner          # what users get; add --features tooling for --script
+cd examples/todo-ts && node ../../packages/effect-rune/cli/main.js package main.ts \
+  --runner ../../target/release/effect-rune-runner   # dist/Todos-0.1.0-macos-arm64.zip and dist/Todos.app
+open dist/Todos.app
+
+# the smoke test CI runs: package, install (unzip / msiexec / chmod), run headless, check
+cargo build -p effect-rune-runner
+node scripts/package-smoke.mjs --runner target/debug/effect-rune-runner [--snap out.png]
+node scripts/package-smoke.mjs --package dist/Todos-0.1.0-x64.msi    # a package built elsewhere
+```
+
+The smoke test drives the app with Rune's `--script`/`--tree`, so the package must hold a
+runner with Rune's tooling (debug, or `--features tooling`); a release package does not
+answer those flags. On Windows it installs per user with `msiexec /qn`, checks the Start menu
+shortcut, and uninstalls at the end. CI's `installed-*` jobs repeat the install and run on a
+fresh VM that has only Node and the downloaded package.
+
+#### Signing and credentials
+
+Nothing is needed for a local or CI build: macOS packages are signed ad hoc (they pass
+`codesign --verify --strict` and run on the machine that built them; on another Mac Gatekeeper
+refuses a downloaded ad hoc app until the user allows it in System Settings → Privacy &
+Security), and MSI/AppImage are unsigned. For releases the user provides:
+
+| What | Where it goes | Used for |
+| --- | --- | --- |
+| A **Developer ID Application** certificate (Apple Developer Program, $99/yr), in the login keychain, or in CI a base64 `.p12` + password imported into a temp keychain | `--sign "Developer ID Application: Name (TEAMID)"` or `APPLE_SIGN_IDENTITY` | `codesign` with the hardened runtime and a secure timestamp |
+| Notary credentials, one of: a keychain profile from `xcrun notarytool store-credentials <name>`; an App Store Connect API key (`.p8`, key id, issuer id); an Apple ID + app-specific password + team id | `APPLE_NOTARY_PROFILE`; or `APPLE_API_KEY_PATH` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`; or `APPLE_ID` + `APPLE_APP_PASSWORD` + `APPLE_TEAM_ID` | `--notarize`: `notarytool submit --wait`, then `stapler staple` and `validate` |
+| Optional: a Windows code-signing certificate (`.pfx`; OV, or EV/Azure Trusted Signing for immediate SmartScreen reputation) | `WINDOWS_CERTIFICATE_PATH`, `WINDOWS_CERTIFICATE_PASSWORD`, `WINDOWS_TIMESTAMP_URL` (default DigiCert), `SIGNTOOL` | `signtool sign` on the `.exe` and the `.msi` |
+
+The API key is the one to use in CI (no 2FA). `--notarize` refuses an ad hoc identity. The
+runtime needs no entitlements: QuickJS interprets, there is no JIT. None of the notarize or
+Windows-signing paths has run yet (no credentials); see docs/DESIGN.md, "M7 as built".
+
+**Notifications on macOS** need an installed app: on macOS 27 an app started from a temp or
+build folder (ad hoc signed) gets "Notifications are not allowed for this application"
+without a prompt, so `RuneNotify.permission()` is `denied` and posts are dropped. Copied to
+`/Applications` or `~/Applications` (registered with Launch Services), the same ad hoc signed
+kind of app got the system's permission prompt. A Developer ID app should behave the same
+(not yet checked). Once denied, re-allow it in System Settings → Notifications.
+
 ### Linux in Docker (from a Mac)
 
 `scripts/linux.Dockerfile` is an Ubuntu image with Rune's packages, lavapipe, Xvfb and the pinned

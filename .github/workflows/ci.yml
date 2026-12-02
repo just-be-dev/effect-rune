@@ -130,7 +130,9 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           dotnet tool install --global wix --version 6.0.2
-          echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
+          wix="$(cygpath -w "$USERPROFILE/.dotnet/tools/wix.exe")"
+          "$wix" --version
+          echo "WIX=$wix" >> "$GITHUB_ENV"
       - name: appimagetool (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -164,6 +166,66 @@ jobs:
             dist/package/*.msi
             dist/package/*.AppImage
           if-no-files-found: error
+
+  # M7's "installs and runs on a clean machine": a fresh VM that never
+  # built anything (no Rust, Bun, Xcode work or node_modules) downloads
+  # the package the check job made, installs it and runs it with
+  # scripts/package-smoke.mjs --package (which needs only Node and the
+  # script). Linux gets only the runtime libraries a desktop has:
+  # Vulkan (lavapipe, as there is no GPU) and libxkbcommon.
+  installed:
+    name: installed-${{ matrix.platform }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            os: macos-15
+          - platform: linux-x64-gnu
+            os: ubuntu-24.04
+          - platform: win32-x64-msvc
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            examples/todo-ts/package.json
+          sparse-checkout-cone-mode: false
+      - name: Linux runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan1 mesa-vulkan-drivers libxkbcommon0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: todo-ts-${{ matrix.platform }}
+          path: package
+      - name: install and run the package
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          file=$(ls package/*.zip package/*.msi package/*.AppImage \
+            2>/dev/null | head -1)
+          node scripts/package-smoke.mjs --package "$file" \
+            --snap "installed-${{ matrix.platform }}.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installed-${{ matrix.platform }}
+          path: installed-*.png
+          if-no-files-found: ignore
 
   # The iOS shell (crates/effect-rune-ios) and the counter app
   # (examples/counter-ios): clippy for the simulator target, the Xcode
