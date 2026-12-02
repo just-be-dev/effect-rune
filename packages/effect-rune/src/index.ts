@@ -33,7 +33,7 @@ export { type LiveValue, RuneHost } from "./command.ts"
 export * as RuneHostFn from "./host.ts"
 export * as RuneLive from "./live.ts"
 export { HostCallError } from "./host.ts"
-export { RuneClipboard, RuneFiles, RuneHttp, RunePrefs, RuneShell } from "./services.ts"
+export { RuneClipboard, RuneFiles, RuneHttp, RuneNotify, RunePrefs, RuneShell } from "./services.ts"
 export * as RuneServices from "./services.ts"
 export {
   component,

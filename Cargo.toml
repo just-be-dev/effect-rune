@@ -20,6 +20,8 @@ effect-rune-runner = { path = "crates/effect-rune-runner" }
 # Rune is git-only (its crates are 0.0.1 and unpublished). Pin one rev for every Rune crate.
 rune = { git = "https://github.com/anomalyco/rune", rev = "45e2375524e64ba4b45ea3f1800056c8a6774f91" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "45e2375524e64ba4b45ea3f1800056c8a6774f91", default-features = false }
+# System notifications (`RuneNotify`): UNUserNotificationCenter, toasts, org.freedesktop.Notifications.
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "45e2375524e64ba4b45ea3f1800056c8a6774f91" }
 
 # rquickjs-sys ships pregenerated bindings for macOS, Linux (gnu, musl) and Windows (msvc, gnu), so
 # desktop builds need no libclang; `effect-rune-js` turns on `bindgen` only for targets without them.

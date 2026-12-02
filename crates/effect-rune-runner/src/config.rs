@@ -6,8 +6,12 @@
 //! effect-rune-runner [options] <part>... [-- <rune flags>]
 //! effect-rune-runner --version
 //! ```
+//!
+//! A **packaged app** (`effect-rune package`, docs/DESIGN.md section 6.3) carries the same
+//! arguments in an `app.json` next to its bundle, in an `app` folder the runner finds from its
+//! own path ([`packaged_dir`]); [`packaged`] reads it and appends the process's own arguments.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The usage text `--help` and argument errors print.
 pub const USAGE: &str = "\
@@ -24,6 +28,7 @@ options:
   --resizable <bool>      whether the window resizes (default: true)
   --theme <name>          system | light | dark (default: system)
   --app-id <id>           names the app's config and data folders (default: dev.effect-rune.app)
+  --icon <png>            the window, taskbar and Dock icon while the app runs
   --watch                 take `reload` / `restart` lines on stdin (`effect-rune run --watch`)
   --version               print the runner and protocol versions
 
@@ -50,6 +55,8 @@ pub struct Config {
     pub resizable: bool,
     pub theme: Theme,
     pub app_id: String,
+    /// A PNG shown as the app's icon while it runs (`rune::set_app_icon`).
+    pub icon: Option<PathBuf>,
     /// Read `reload`/`restart` commands from stdin and mount with `@effect/ui`'s hot hook.
     pub watch: bool,
     /// Passed to Rune (`App::args`).
@@ -66,6 +73,7 @@ impl Default for Config {
             resizable: true,
             theme: Theme::System,
             app_id: "dev.effect-rune.app".into(),
+            icon: None,
             watch: false,
             rune_args: Vec::new(),
         }
@@ -124,6 +132,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
                 }
             }
             "--app-id" => c.app_id = value("--app-id")?,
+            "--icon" => c.icon = Some(PathBuf::from(value("--icon")?)),
             "--watch" => c.watch = true,
             f if f.starts_with('-') => return Err(format!("unknown option {f}")),
             _ => c.parts.push(PathBuf::from(a)),
@@ -133,6 +142,52 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         return Err("no bundle to run".into());
     }
     Ok(Command::Run(c))
+}
+
+/// The file in a packaged app's `app` folder that holds its runner arguments.
+pub const APP_FILE: &str = "app.json";
+
+/// A packaged app's `app` folder, found from the runner's own path `exe`: `<exe dir>/app`
+/// (Windows), `<exe dir>/../Resources/app` (a macOS `.app`), or `<exe dir>/../share/<exe
+/// name>/app` (a Linux AppImage's `usr/bin`). None when there is no `app.json` in any: the runner
+/// was started by `effect-rune run`.
+pub fn packaged_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let stem = exe.file_stem()?;
+    [
+        dir.join("app"),
+        dir.join("..").join("Resources").join("app"),
+        dir.join("..").join("share").join(stem).join("app"),
+    ]
+    .into_iter()
+    .find(|d| d.join(APP_FILE).is_file())
+}
+
+/// What `effect-rune package` writes to `app.json`.
+#[derive(serde::Deserialize)]
+struct Packaged {
+    /// Runner arguments, as `effect-rune run` would pass them; paths are relative to the folder.
+    args: Vec<String>,
+}
+
+/// The command line of a packaged app in `dir`: the arguments in its `app.json`, then `args`
+/// (the process's own, so `-- --tree out.json` still reaches Rune), with the bundle parts and
+/// the icon resolved against `dir`.
+pub fn packaged(dir: &Path, args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let file = dir.join(APP_FILE);
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let app: Packaged =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut command = parse(app.args.into_iter().chain(args))?;
+    if let Command::Run(c) = &mut command {
+        for p in &mut c.parts {
+            *p = dir.join(&*p);
+        }
+        if let Some(icon) = &mut c.icon {
+            *icon = dir.join(&*icon);
+        }
+    }
+    Ok(command)
 }
 
 fn size(s: &str) -> Result<(f32, f32), String> {
@@ -217,5 +272,43 @@ mod tests {
         );
         assert!(run(&["--title"]).unwrap_err().contains("needs a value"));
         assert_eq!(parse(["--version".to_string()]).unwrap(), Command::Version);
+    }
+
+    #[test]
+    fn packaged_app_folder_and_arguments() {
+        let root =
+            std::env::temp_dir().join(format!("effect-rune-packaged-{}", std::process::id()));
+        let mac = root.join("Todos.app").join("Contents");
+        let app = mac.join("Resources").join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(mac.join("MacOS")).unwrap();
+        let exe = mac.join("MacOS").join("Todos");
+        assert_eq!(packaged_dir(&exe), None);
+        std::fs::write(
+            app.join(APP_FILE),
+            r#"{ "args": ["--title=Todos", "--icon=icon.png", "app.js"] }"#,
+        )
+        .unwrap();
+        let dir = packaged_dir(&exe).unwrap();
+        assert_eq!(
+            dir,
+            mac.join("MacOS").join("..").join("Resources").join("app")
+        );
+        let extra = ["--", "--tree", "out.json"].map(String::from);
+        let Command::Run(c) = packaged(&dir, extra).unwrap() else {
+            panic!("not a run")
+        };
+        assert_eq!(c.title, "Todos");
+        assert_eq!(c.parts, [dir.join("app.js")]);
+        assert_eq!(c.icon, Some(dir.join("icon.png")));
+        assert_eq!(c.rune_args, ["--tree", "out.json"]);
+        // An AppImage's usr/bin/<exe> with usr/share/<exe>/app.
+        let linux = root.join("usr");
+        let share = linux.join("share").join("todos").join("app");
+        std::fs::create_dir_all(&share).unwrap();
+        std::fs::create_dir_all(linux.join("bin")).unwrap();
+        std::fs::write(share.join(APP_FILE), r#"{ "args": ["app.js"] }"#).unwrap();
+        assert!(packaged_dir(&linux.join("bin").join("todos")).is_some());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

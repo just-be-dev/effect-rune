@@ -19,6 +19,7 @@ effect-rune-js.workspace = true
 # Open, Save and folder dialogs for `RuneFiles`.
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-kit.workspace = true
+rune-notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"

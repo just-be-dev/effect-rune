@@ -917,6 +917,7 @@ dependencies = [
  "effect-rune-js",
  "rune",
  "rune-kit",
+ "rune-notify",
  "serde",
  "serde_json",
  "ureq",
@@ -3225,6 +3226,22 @@ dependencies = [
 name = "rune-motion"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=45e2375524e64ba4b45ea3f1800056c8a6774f91#45e2375524e64ba4b45ea3f1800056c8a6774f91"
+
+[[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=45e2375524e64ba4b45ea3f1800056c8a6774f91#45e2375524e64ba4b45ea3f1800056c8a6774f91"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "block2 0.6.2",
+ "futures-lite",
+ "objc2 0.6.5",
+ "windows",
+ "windows-core",
+ "windows-registry",
+ "zbus",
+]
 
 [[package]]
 name = "rune-spell"

@@ -1,6 +1,6 @@
 /**
- * The runner's standard services (docs/DESIGN.md section 6.2): HTTP, preferences, files and
- * shell, as typed Effects over host functions. `effect-rune run` (and any runner built with
+ * The runner's standard services (docs/DESIGN.md section 6.2): HTTP, preferences, files,
+ * shell, clipboard and notifications, as typed Effects over host functions. `effect-rune run` (and any runner built with
  * `effect_rune_runner::Runner`) registers them; a library app gets them by calling
  * `effect_rune_runner::services::install` on its `HostFunctions`.
  *
@@ -18,6 +18,7 @@ import * as Layer from "effect/Layer"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
 import { RuneHost } from "./command.ts"
 import { HostCallError, type Json, make } from "./host.ts"
 
@@ -365,4 +366,97 @@ const clipboardRead = make("effect-rune/clipboard.read", { success: Schema.Strin
 export const RuneClipboard = {
   write: (text: string): Run<void> => Effect.asVoid(clipboardWrite({ text })),
   read: (): Run<string> => clipboardRead(undefined)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Notifications
+
+/**
+ * Whether the system lets the app notify: `allowed`, `provisional` (macOS: quietly, to
+ * Notification Center), `notDetermined` (macOS: not asked yet), `denied`, or `unavailable` (see
+ * `RuneNotify.available`).
+ */
+export const NotificationPermission = Schema.Literals(["allowed", "provisional", "notDetermined", "denied", "unavailable"])
+export type NotificationPermission = typeof NotificationPermission.Type
+
+/** A click on one of the app's notifications. */
+export const NotificationClick = Schema.Struct({
+  /** The notification's id. */
+  id: Schema.String,
+  /** The button clicked (`NotificationOptions.actions`), or `null` for the notification itself. */
+  action: Schema.NullOr(Schema.String),
+  /** The notification's `info`, plus Rune's own keys (`rune.action`, ...). */
+  info: Headers
+})
+export type NotificationClick = typeof NotificationClick.Type
+
+/** What a notification says. Posting another with the same `id` replaces it. */
+export interface NotificationOptions {
+  readonly id: string
+  readonly title: string
+  readonly body?: string | undefined
+  /** Plays the system's notification sound; silent by default. */
+  readonly sound?: boolean | undefined
+  /** Strings a click hands back (`NotificationClick.info`), such as what to open. */
+  readonly info?: Readonly<Record<string, string>> | undefined
+  /** Buttons, as `{ id: label }`; a click on one comes back with `action` = its id. */
+  readonly actions?: Readonly<Record<string, string>> | undefined
+}
+
+const notifyAvailable = make("effect-rune/notify.available", { success: Schema.Boolean })
+const notifyPermission = make("effect-rune/notify.permission", { success: NotificationPermission })
+const notifyRequest = make("effect-rune/notify.requestPermission", { success: NotificationPermission })
+const notifyPost = make("effect-rune/notify.post", {
+  args: Schema.Struct({
+    id: Schema.String,
+    title: Schema.String,
+    body: optional(Schema.String),
+    sound: optional(Schema.Boolean),
+    info: Headers,
+    actions: Headers
+  }),
+  success: Schema.Boolean
+})
+const notifyRemove = make("effect-rune/notify.remove", {
+  args: Schema.Struct({ ids: Schema.Array(Schema.String) }),
+  success: Schema.Unknown
+})
+const notifyNextClick = make("effect-rune/notify.nextClick", { success: NotificationClick })
+
+/**
+ * System notifications: macOS Notification Center, Windows toasts, Linux
+ * `org.freedesktop.Notifications`.
+ *
+ * On macOS only a packaged app (`effect-rune package`) can notify: under `effect-rune run`
+ * `available` is false and `post` does nothing. On Windows the runner registers the app's id, name
+ * and icon for its toasts at startup; on Linux a notification server has to answer on the session
+ * bus.
+ */
+export const RuneNotify = {
+  /** Whether this process can post at all. */
+  available: (): Run<boolean> => notifyAvailable(undefined),
+  /** The current permission, without asking. */
+  permission: (): Run<NotificationPermission> => notifyPermission(undefined),
+  /** Asks for permission (macOS prompts once) without posting anything. */
+  requestPermission: (): Run<NotificationPermission> => notifyRequest(undefined),
+  /**
+   * Posts a notification; succeeds with whether it was handed to the system (false when the app
+   * cannot notify). On macOS the first post asks for permission.
+   */
+  post: (n: NotificationOptions): Run<boolean> =>
+    notifyPost({
+      id: n.id,
+      title: n.title,
+      body: n.body,
+      sound: n.sound,
+      info: Object.entries(n.info ?? {}),
+      actions: Object.entries(n.actions ?? {})
+    }),
+  /** Takes the app's delivered notifications with these ids back out of the system's list. */
+  remove: (...ids: ReadonlyArray<string>): Run<void> => Effect.asVoid(notifyRemove({ ids })),
+  /**
+   * Clicks on the app's notifications, from launch on (a click that started the app included).
+   * Each click goes to one consumer: run one fiber over it.
+   */
+  clicks: Stream.fromEffectRepeat(notifyNextClick(undefined))
 }

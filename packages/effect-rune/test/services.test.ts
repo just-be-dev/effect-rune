@@ -4,7 +4,8 @@ import * as Effect from "effect/Effect"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Schema from "effect/Schema"
 import { describe, expect, test } from "bun:test"
-import { HostCallError, RuneClipboard, RuneFiles, RuneHost, RuneHttp, RunePrefs, RuneServices, RuneShell } from "../src/index.ts"
+import * as Stream from "effect/Stream"
+import { HostCallError, RuneClipboard, RuneFiles, RuneHost, RuneHttp, RuneNotify, RunePrefs, RuneServices, RuneShell } from "../src/index.ts"
 
 type Answer = { ok: true; value: unknown } | { ok: false; error: string }
 
@@ -150,5 +151,27 @@ describe("RuneShell and RuneClipboard", () => {
       "effect-rune/clipboard.read",
       "effect-rune/shell.openUrl"
     ])
+  })
+})
+
+describe("RuneNotify", () => {
+  test("post sends info and actions as pairs; permission and clicks decode", async () => {
+    let n = 0
+    const h = host(name => {
+      if (name === "effect-rune/notify.post") return ok(true)
+      if (name === "effect-rune/notify.permission") return ok("notDetermined")
+      if (name === "effect-rune/notify.nextClick") return ok({ id: `n${++n}`, action: n === 1 ? "open" : null, info: [["k", "v"]] })
+      return ok(null)
+    })
+    expect(await h.run(RuneNotify.post({ id: "a", title: "Hi", info: { k: "v" }, actions: { open: "Open" } }))).toBe(true)
+    expect(h.calls[0]).toEqual({
+      name: "effect-rune/notify.post",
+      args: { id: "a", title: "Hi", info: [["k", "v"]], actions: [["open", "Open"]] }
+    })
+    expect(await h.run(RuneNotify.permission())).toBe("notDetermined")
+    await h.run(RuneNotify.remove("a", "b"))
+    expect(h.calls.at(-1)).toEqual({ name: "effect-rune/notify.remove", args: { ids: ["a", "b"] } })
+    const clicks = await h.run(Stream.runCollect(Stream.take(RuneNotify.clicks, 2)))
+    expect(Array.from(clicks).map(c => [c.id, c.action])).toEqual([["n1", "open"], ["n2", null]])
   })
 })

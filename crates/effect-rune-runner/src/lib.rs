@@ -24,6 +24,7 @@
 //! ```
 
 pub mod config;
+pub mod notify;
 pub mod services;
 
 use std::io::BufRead;
@@ -137,10 +138,20 @@ impl Runner {
         }
     }
 
-    /// The runner the process's arguments describe ([`config`] has the format). Prints the
+    /// The runner the process's arguments describe ([`config`] has the format), after the
+    /// `app.json` of a packaged app when the binary sits in one ([`config::packaged_dir`]). Prints the
     /// version or usage and exits for `--version` and `--help`, and exits 2 on bad arguments.
     pub fn from_args() -> Self {
-        match config::parse(std::env::args().skip(1)) {
+        // macOS before 10.9 passed a `-psn_…` process serial number to an app Finder opened.
+        let args = std::env::args().skip(1).filter(|a| !a.starts_with("-psn_"));
+        let packaged = std::env::current_exe()
+            .ok()
+            .and_then(|exe| config::packaged_dir(&exe));
+        let parsed = match packaged {
+            Some(dir) => config::packaged(&dir, args),
+            None => config::parse(args),
+        };
+        match parsed {
             Ok(Command::Run(c)) => Runner::new(c),
             Ok(Command::Version) => {
                 println!("{}", config::version_line());
@@ -209,6 +220,8 @@ impl Runner {
                 self.host.clone(),
                 &ServiceConfig {
                     app_id: self.config.app_id.clone(),
+                    name: self.config.title.clone(),
+                    icon: self.config.icon.clone(),
                     root: self.dirs_root.clone(),
                 },
             )
@@ -230,6 +243,16 @@ impl Runner {
     /// The Rune app: the window, the script started at init and shut down on quit, and under
     /// `--watch` a thread taking `reload`/`restart` lines from stdin.
     pub fn app(self) -> App<RunnerState> {
+        if let Some(icon) = &self.config.icon {
+            match std::fs::read(icon) {
+                Ok(bytes) => {
+                    if let Err(e) = rune::set_app_icon(bytes) {
+                        eprintln!("effect-rune-runner: icon {}: {e}", icon.display());
+                    }
+                }
+                Err(e) => eprintln!("effect-rune-runner: icon {}: {e}", icon.display()),
+            }
+        }
         let title: &'static str = Box::leak(self.config.title.clone().into_boxed_str());
         let spec = AppSpec::new(title, self.config.size, placeholder, view);
         let mut window = WindowOptions {

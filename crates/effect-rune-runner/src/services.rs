@@ -1,5 +1,5 @@
 //! The standard services a TS-only app gets (docs/DESIGN.md section 6.2): HTTP, preferences,
-//! files and shell, registered as host functions. `@just-be/effect-rune/services` is their typed
+//! files, shell and notifications (`notify`), registered as host functions. `@just-be/effect-rune/services` is their typed
 //! TS side (`RuneHttp`, `RunePrefs`, `RuneFiles`, `RuneShell`); the names and JSON shapes here
 //! are that module's contract. Every call runs on its own thread (`HostFunctions::add_blocking`),
 //! so blocking I/O is fine.
@@ -24,12 +24,27 @@ use serde_json::Value;
 pub struct ServiceConfig {
     /// Names the app's folders (`AppDirs`) and its preferences file.
     pub app_id: String,
+    /// The app's name, as notifications show it (Windows, Linux).
+    pub name: String,
+    /// A PNG for the app's notifications (Windows).
+    pub icon: Option<PathBuf>,
     /// Keeps the app's folders (`config`, `data`, `cache`, `logs`) under this one, with the
     /// preferences in `config/prefs.json`, instead of the platform's (tests, sandboxes).
     pub root: Option<PathBuf>,
 }
 
 impl ServiceConfig {
+    /// The services of app `app_id`, named after it, in the platform's folders.
+    pub fn new(app_id: impl Into<String>) -> Self {
+        let app_id = app_id.into();
+        ServiceConfig {
+            name: app_id.clone(),
+            app_id,
+            icon: None,
+            root: None,
+        }
+    }
+
     fn prefs(&self) -> Prefs {
         match &self.root {
             Some(r) => Prefs::at(r.join("config").join("prefs.json")),
@@ -43,6 +58,7 @@ pub fn install(host: HostFunctions, config: &ServiceConfig) -> HostFunctions {
     let host = http(host);
     let host = prefs(host, config);
     let host = files(host, config);
+    let host = crate::notify::install(host, config);
     shell(host)
 }
 
@@ -719,8 +735,8 @@ mod tests {
         let host = prefs(
             HostFunctions::new(),
             &ServiceConfig {
-                app_id: "test".into(),
                 root: Some(dir.clone()),
+                ..ServiceConfig::new("test")
             },
         );
         assert_eq!(
@@ -734,8 +750,8 @@ mod tests {
         );
         // The store the functions share lives under the root.
         let config = ServiceConfig {
-            app_id: "test".into(),
             root: Some(dir.clone()),
+            ..ServiceConfig::new("test")
         };
         let mut store = config.prefs();
         assert_eq!(pref_keys(&store), Ok(vec![]), "no file yet");
