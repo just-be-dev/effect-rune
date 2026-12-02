@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+// @ts-check
+// The package smoke test (docs/DESIGN.md, "M7 as built"): packages `examples/todo-ts` with
+// `effect-rune package`, installs the result the way a user would (unzips the `.app`, runs
+// `msiexec`, or marks the AppImage executable), then starts the installed app headless with a Rune
+// `--script` that adds three todos and ticks one, and checks the element tree and the saved file.
+// On Windows it uninstalls the MSI afterwards and checks the files went.
+//
+// usage: node scripts/package-smoke.mjs --runner <binary> [--snap out.png] [--keep]
+//
+// The runner must have Rune's tooling (`--script`, `--tree`): a debug build, or a release build
+// with `--features tooling`. Data folders go under the temp folder (RUNE_DIRS_ROOT).
+import { spawnSync } from "node:child_process"
+import * as fs from "node:fs"
+import * as os from "node:os"
+import * as path from "node:path"
+import { fileURLToPath } from "node:url"
+import { check, WANT, writeScript } from "./todo-check.mjs"
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const appDir = path.join(root, "examples", "todo-ts")
+const appJson = JSON.parse(fs.readFileSync(path.join(appDir, "package.json"), "utf8"))
+const name = appJson.effectRune.title
+const id = appJson.effectRune.appId
+const slug = name.toLowerCase()
+
+const argv = process.argv.slice(2)
+/** @type {string | undefined} */
+let runner
+/** @type {string | undefined} */
+let snap
+let keep = false
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i]
+  if (a === "--runner") runner = path.resolve(argv[++i] ?? "")
+  else if (a === "--snap") snap = path.resolve(argv[++i] ?? "")
+  else if (a === "--keep") keep = true
+  else throw new Error(`unknown argument ${a}`)
+}
+if (runner === undefined || !fs.existsSync(runner)) throw new Error("--runner <binary> is required (a build with Rune's tooling)")
+
+/**
+ * Runs a command, failing on a non-zero exit; returns its stdout.
+ * @param {string} cmd
+ * @param {string[]} args
+ * @param {{ cwd?: string, env?: Record<string, string>, capture?: boolean }} [o]
+ */
+const sh = (cmd, args, o = {}) => {
+  process.stderr.write(`package-smoke: ${cmd} ${args.join(" ")}\n`)
+  const r = spawnSync(cmd, args, {
+    cwd: o.cwd,
+    stdio: ["ignore", o.capture ? "pipe" : "inherit", "inherit"],
+    encoding: "utf8",
+    env: { ...process.env, ...o.env }
+  })
+  if (r.error) throw r.error
+  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} exited with ${r.status}`)
+  return r.stdout ?? ""
+}
+
+const sizeMb = (/** @type {string} */ p) => `${(fs.statSync(p).size / 1024 / 1024).toFixed(1)} MB`
+
+/** Total size of a folder. */
+const duMb = (/** @type {string} */ dir) => {
+  let n = 0
+  for (const f of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (f.isFile()) n += fs.statSync(path.join(f.parentPath, f.name)).size
+  }
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "effect-rune-package-smoke-")))
+/** @type {(() => void) | undefined} */
+let uninstall
+try {
+  const dist = path.join(dir, "dist")
+  const out = sh(process.execPath, [
+    path.join(root, "packages", "effect-rune", "cli", "main.js"),
+    "package",
+    path.join(appDir, "main.ts"),
+    "--out",
+    dist,
+    "--runner",
+    runner
+  ], { capture: true }).trim()
+  const file = out.replace(/ \([\d.]+ MB\)$/, "")
+  if (!fs.existsSync(file)) throw new Error(`package printed ${JSON.stringify(out)}, which is not a file`)
+  process.stderr.write(`package-smoke: built ${file} (${sizeMb(file)})\n`)
+
+  /** The installed executable, and what to report about the install. */
+  let exe
+  /** @type {Record<string, string>} */
+  const env = { RUNE_DIRS_ROOT: path.join(dir, "dirs") }
+  let installed = ""
+  if (process.platform === "darwin") {
+    const apps = path.join(dir, "Applications")
+    sh("ditto", ["-x", "-k", file, apps])
+    const app = path.join(apps, `${name}.app`)
+    sh("codesign", ["--verify", "--strict", "--verbose=2", app])
+    const bundleId = sh("plutil", ["-extract", "CFBundleIdentifier", "raw", path.join(app, "Contents", "Info.plist")], { capture: true }).trim()
+    if (bundleId !== id) throw new Error(`CFBundleIdentifier is ${bundleId}, not ${id}`)
+    exe = path.join(app, "Contents", "MacOS", slug)
+    installed = `${app} (${duMb(app)})`
+  } else if (process.platform === "win32") {
+    const log = path.join(dir, "install.log")
+    sh("msiexec", ["/i", file, "/qn", "/l*v", log])
+    const folder = path.join(/** @type {string} */ (process.env.LOCALAPPDATA), "Programs", name)
+    const shortcut = path.join(/** @type {string} */ (process.env.APPDATA), "Microsoft", "Windows", "Start Menu", "Programs", `${name}.lnk`)
+    uninstall = () => {
+      sh("msiexec", ["/x", file, "/qn", "/l*v", path.join(dir, "uninstall.log")])
+      if (fs.existsSync(folder)) throw new Error(`the uninstall left ${folder}`)
+      if (fs.existsSync(shortcut)) throw new Error(`the uninstall left ${shortcut}`)
+    }
+    if (!fs.existsSync(shortcut)) throw new Error(`the install made no Start menu shortcut at ${shortcut}`)
+    exe = path.join(folder, `${slug}.exe`)
+    installed = `${folder} (${duMb(folder)})`
+  } else {
+    fs.chmodSync(file, 0o755)
+    exe = file
+    // CI runners have no FUSE to mount the image; the runtime extracts it instead.
+    env.APPIMAGE_EXTRACT_AND_RUN = "1"
+    installed = file
+  }
+  if (!fs.existsSync(exe)) throw new Error(`no executable at ${exe}`)
+
+  const script = writeScript(dir)
+  const tree = path.join(dir, "tree.json")
+  sh(exe, [
+    "--",
+    "--script",
+    script,
+    "--realtime",
+    "--tree",
+    tree,
+    ...(snap === undefined ? [] : ["--snap", snap])
+  ], { cwd: dir, env })
+  const todos = check(tree, path.join(dir, "dirs"))
+  if (uninstall !== undefined) {
+    const u = uninstall
+    uninstall = undefined
+    u()
+  }
+  process.stdout.write(
+    `package-smoke: ok on ${process.platform}: ${path.basename(file)} ${sizeMb(file)}, installed ${installed}; ` +
+      `${WANT.join(" | ")}; todos.json ${JSON.stringify(todos)}\n`
+  )
+} finally {
+  try {
+    uninstall?.()
+  } catch (e) {
+    process.stderr.write(`package-smoke: ${e instanceof Error ? e.message : e}\n`)
+  }
+  if (keep) process.stderr.write(`package-smoke: kept ${dir}\n`)
+  else fs.rmSync(dir, { recursive: true, force: true })
+}

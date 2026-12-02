@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // @ts-check
-// The `effect-rune` command (docs/DESIGN.md section 6.2): `run`, `bundle` and `init`.
+// The `effect-rune` command (docs/DESIGN.md section 6.2): `run`, `bundle`, `package` and `init`.
 // Plain JS so it runs under Node or Bun with no build step.
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -11,6 +11,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { bundle, devBundle } from "./bundle.js"
 import { init } from "./init.js"
+import { appMeta, FORMATS, packageApp } from "./package.js"
 import { hostPlatform, PLATFORMS, runnerExe } from "./platform.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -33,6 +34,13 @@ const USAGE = `usage: effect-rune <command>
                              the bundle alone (one IIFE, source map alongside)
   bundle <app.ts> --split <dir>
                              the dev bundle's two parts, vendor.js and app.js
+  package <app.ts> [options]  the app as this platform's installable: a signed .app (and .zip)
+                             on macOS, an .msi on Windows, an .AppImage on Linux
+      --out <dir>            where it goes (default: dist/ next to package.json)
+      --runner <path>        a custom runner binary, or its Cargo crate folder
+      --sign <identity>      macOS codesign identity (default APPLE_SIGN_IDENTITY, else ad hoc)
+      --notarize             macOS: notarize and staple (Developer ID + notary credentials)
+                             name, appId, version, icon: "effectRune" in package.json
   init [dir] [--rust]        a new app; --rust adds a custom runner crate next to it
   --version                  the CLI's and the runner's versions`
 
@@ -297,6 +305,59 @@ const bundleCommand = async argv => {
 }
 
 /** @param {string[]} argv */
+const packageCommand = async argv => {
+  const { flags, positional } = parseArgs(argv, new Set(["notarize"]))
+  const entry = positional[0]
+  if (entry === undefined || positional.length > 1) throw new Exit(`package takes one entry file\n\n${USAGE}`, 2)
+  if (!fs.existsSync(entry)) throw new Exit(`no such file: ${entry}`)
+  const format = FORMATS[/** @type {keyof typeof FORMATS} */ (process.platform)]
+  if (format === undefined) throw new Exit(`effect-rune package does not support ${process.platform}`)
+  const app = findPackage(path.dirname(path.resolve(entry)))
+  const root = app?.dir ?? path.dirname(path.resolve(entry))
+  const json = /** @type {Record<string, any>} */ (app?.json ?? {})
+  const config = /** @type {Record<string, unknown>} */ (json.effectRune ?? {})
+  let meta
+  try {
+    meta = appMeta(json, root)
+  } catch (e) {
+    throw new Exit(e instanceof Error ? e.message : String(e))
+  }
+  const runner = findRunner(
+    typeof flags.runner === "string" ? flags.runner : /** @type {string | undefined} */ (config.runner),
+    typeof flags.runner === "string" ? process.cwd() : root
+  )
+  if (runner.checkVersion) {
+    const v = runnerVersion(runner.path)
+    if (v.version !== pkg.version) throw new Exit(`the runner is ${v.version} but @just-be/effect-rune is ${pkg.version}; reinstall so they match`)
+  }
+  const out = path.resolve(typeof flags.out === "string" ? flags.out : path.join(root, "dist"))
+  const work = path.join(cacheDir(root, entry), "package")
+  fs.rmSync(work, { recursive: true, force: true })
+  const parts = await bundle(entry, path.join(work, "app.js"), { dev: false })
+  // The app id names the data folders and the notification identity; packaged, it is the id.
+  const args = windowArgs({ ...config, title: config.title ?? meta.name, appId: meta.id }, {})
+  const log = (/** @type {string} */ line) => process.stderr.write(`effect-rune: ${line}\n`)
+  const identity = typeof flags.sign === "string" ? flags.sign : process.env.APPLE_SIGN_IDENTITY || "-"
+  try {
+    const r = packageApp({
+      meta,
+      runner: runner.path,
+      parts,
+      args,
+      out,
+      format,
+      sign: { identity, notarize: flags.notarize === true },
+      log
+    })
+    const size = (fs.statSync(r.file).size / 1024 / 1024).toFixed(1)
+    process.stdout.write(`${r.file} (${size} MB)\n`)
+  } catch (e) {
+    throw new Exit(e instanceof Error ? e.message : String(e))
+  }
+  return 0
+}
+
+/** @param {string[]} argv */
 const main = async argv => {
   const [command, ...rest] = argv
   switch (command) {
@@ -304,6 +365,8 @@ const main = async argv => {
       return run(rest)
     case "bundle":
       return bundleCommand(rest)
+    case "package":
+      return packageCommand(rest)
     case "init": {
       const { flags, positional } = parseArgs(rest, new Set(["rust"]))
       init(positional[0] ?? ".", { rust: flags.rust === true, version: pkg.version })

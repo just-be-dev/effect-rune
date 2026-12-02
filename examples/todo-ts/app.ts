@@ -1,11 +1,13 @@
 /**
  * The M4 demo: a todo list with no Rust. `effect-rune run main.ts` bundles it and runs it in the
  * prebuilt runner. Todos persist in the app's data folder through the runner's `RuneFiles`
- * service; rows slide in and fade out; the footer shows the file and opens it in Finder.
+ * service; rows slide in and fade out; the footer shows the file and opens it in Finder. Ticking
+ * the last open todo posts a notification (`RuneNotify`; on macOS only once packaged with
+ * `effect-rune package`).
  */
 import * as Command from "@effect/ui/Command"
 import * as UiSchema from "@effect/ui/UiSchema"
-import { component, RuneFiles, RuneShell } from "@just-be/effect-rune"
+import { component, RuneFiles, RuneNotify, RuneShell } from "@just-be/effect-rune"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 
@@ -61,6 +63,21 @@ export const Reveal = Command.make(
     )
 )
 
+/** "All done": the system notification for ticking the last open todo (a no-op where the app cannot notify). */
+export const Celebrate = Command.make(
+  "todo/Celebrate",
+  { args: { count: Schema.Number } },
+  ({ count }) =>
+    RuneNotify.post({
+      id: "all-done",
+      title: "All done",
+      body: `You finished all ${count} ${count === 1 ? "todo" : "todos"}.`
+    }).pipe(
+      Effect.as(Message.Saved()),
+      Effect.catch(() => Effect.succeed(Message.Saved()))
+    )
+)
+
 const Model = Schema.Struct({
   file: Schema.String,
   todos: Schema.Array(Todo),
@@ -96,7 +113,8 @@ export const TodoApp = component({
     },
     Toggled: ($, { done, id }) => {
       const todos = $.model.todos.map(t => (t.id === id ? { ...t, done } : t))
-      return $.evolve({ todos }).run(Save.make({ file: $.model.file, todos }))
+      const next = $.evolve({ todos }).run(Save.make({ file: $.model.file, todos }))
+      return done && todos.every(t => t.done) ? next.run(Celebrate.make({ count: todos.length })) : next
     },
     Removed: ($, { id }) => {
       const todos = $.model.todos.filter(t => t.id !== id)

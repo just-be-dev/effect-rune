@@ -7,8 +7,11 @@
     "dev": "effect-rune run main.ts --watch",
     "check": "tsc --noEmit -p ."
   },
+  "version": "0.1.0",
+  "description": "A todo list: Effect UI rendered natively with Rune.",
   "effectRune": {
     "title": "Todos",
+    "icon": "icon.png",
     "size": [
       520,
       640
