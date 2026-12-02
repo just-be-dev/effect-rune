@@ -21,11 +21,11 @@ npx effect-rune run main.ts            # bundle with esbuild, open a window
 npx effect-rune run main.ts --watch    # rebuild on save; Models are kept where they can be
 ```
 
-Not on npm yet: build the tarballs with `node scripts/pack.mjs` (after
-`cargo build --release -p effect-rune-runner --features tooling`) and install
-`dist/npm/just-be-effect-rune-0.1.0.tgz` plus the platform tarball
-(`-darwin-arm64`, `-darwin-x64`, `-linux-x64-gnu`, `-linux-arm64-gnu`, `-win32-x64-msvc`; npm
-picks the one for the machine). On Linux the runner needs Vulkan (`libvulkan1`, and
+`@just-be/effect-rune` is on npm (0.1.0 and later). It pulls in the prebuilt runner for the
+machine (`@just-be/effect-rune-<platform>`: `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`,
+`linux-arm64-gnu`, `win32-x64-msvc`) as an optional dependency. To try an unreleased build, run
+`node scripts/pack.mjs` (after `cargo build --release -p effect-rune-runner --features tooling`)
+and install `dist/npm/just-be-effect-rune-<version>.tgz` plus the platform tarball. On Linux the runner needs Vulkan (`libvulkan1`, and
 `mesa-vulkan-drivers` where there is no GPU driver), `libxkbcommon` and X11 or Wayland. Window options come from
 `"effectRune": { "title", "size", "minSize", "resizable", "theme", "appId" }` in `package.json`
 (or `--title`, `--size 520x640`, ...). Services are Effects from `@just-be/effect-rune`:
@@ -84,6 +84,7 @@ its own thread; Rune draws it natively.
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
 | `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |
+| `scripts/init-check.mjs` | Runs `effect-rune init` from the tarballs, then `npm install` and `npm run check` in the new app (CI) |
 | `scripts/package-smoke.mjs` | Packages todo-ts (`effect-rune package`), installs it as a user would and runs it headless (CI) |
 | `scripts/linux.sh` | Runs a command in the Linux Docker image (`scripts/linux.Dockerfile`) |
 

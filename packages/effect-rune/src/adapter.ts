@@ -11,6 +11,7 @@
  */
 import type * as Renderer from "@effect/ui/Renderer"
 import type * as View from "@effect/ui/View"
+import { queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello, Kind, LiveBinding, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
 /** The current protocol version. Must match `effect_rune::PROTOCOL_VERSION`. */

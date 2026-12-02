@@ -40,7 +40,7 @@ export const App = component({
 const mainTs = `import { RuneApp } from "@just-be/effect-rune"
 import { App } from "./app.ts"
 
-RuneApp.run(App)
+RuneApp.run(App, {})
 `
 
 const tsconfig = {

@@ -120,6 +120,13 @@ jobs:
           node scripts/smoke.mjs --tarballs dist/npm \
             --snap "smoke-${{ matrix.platform }}.png"
 
+      # The init check (scripts/init-check.mjs): `npx effect-rune init`
+      # from the packed tarballs, then `npm install` and `npm run check`
+      # in the new app. 0.1.0 shipped a template that failed its own
+      # typecheck; this keeps a broken template from being published.
+      - name: init check
+        run: node scripts/init-check.mjs --tarballs dist/npm
+
       # The package smoke test (scripts/package-smoke.mjs): `effect-rune
       # package` todo-ts into this platform's format (an ad hoc signed
       # .app, an MSI, an AppImage), install it as a user would (unzip,

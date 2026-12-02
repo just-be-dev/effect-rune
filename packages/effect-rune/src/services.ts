@@ -20,6 +20,7 @@ import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
 import { RuneHost } from "./command.ts"
+import { utf8 } from "./globals.ts"
 import { HostCallError, type Json, make } from "./host.ts"
 
 type Run<A> = Effect.Effect<A, HostCallError, RuneHost>
@@ -91,7 +92,7 @@ export const text = (r: HttpResponse): string =>
 export const bytes = (r: HttpResponse): Uint8Array =>
   r.bodyBase64 !== null
     ? Result.getOrElse(Base64.decode(r.bodyBase64), () => new Uint8Array())
-    : new TextEncoder().encode(r.body ?? "")
+    : utf8(r.body ?? "")
 
 /** A response header (case-insensitive), or `undefined`. */
 export const header = (r: HttpResponse, name: string): string | undefined =>

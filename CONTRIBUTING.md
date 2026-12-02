@@ -48,7 +48,8 @@ bun run check              # tsc --noEmit for every TS workspace
 
 CI (`.github/workflows/ci.yml`) runs the same on `macos-15`, `ubuntu-24.04` and `windows-2025`,
 with `cargo clippy -- -D warnings`, a check that the generated protocol TS is committed, and
-the install smoke test (`scripts/smoke.mjs`, below) against each platform's debug runner. The
+the install smoke test (`scripts/smoke.mjs`, below) against each platform's debug runner, and
+the init check (`scripts/init-check.mjs`, below). The
 workflows install Rust with `rustup` from `rust-toolchain.toml` and Bun from `package.json`'s
 `packageManager`; keep those and `mise.toml` in step.
 
@@ -103,8 +104,9 @@ call the CLI with `bun` (`BUN=/path/to/bun` to override).
 
 ```sh
 cargo build --release -p effect-rune-runner --features tooling   # ~34 MB, thin LTO, stripped
-node scripts/pack.mjs          # dist/npm/just-be-effect-rune-0.1.0.tgz + -<platform>-0.1.0.tgz
+node scripts/pack.mjs          # dist/npm/just-be-effect-rune-<version>.tgz + -<platform>-<version>.tgz
 node scripts/smoke.mjs         # install both in a temp folder, run todo-ts headless, check it
+node scripts/init-check.mjs    # `effect-rune init` from the tarballs, npm install, npm run check
 ```
 
 Platform names (`darwin-arm64`, `darwin-x64`, `linux-x64-gnu`, `linux-arm64-gnu`,
@@ -118,6 +120,15 @@ and this machine's platform tarball (plus `effect` and `@effect/ui` from the reg
 --realtime --tree ...` headless: three todos added, the second ticked. It checks the element
 tree (`2 items left`, `Clear done (1)`) and the saved `todos.json` (data folders go under
 `RUNE_DIRS_ROOT` in the temp folder). `--snap out.png` saves a picture, `--keep` the folder.
+
+`scripts/init-check.mjs` checks the `effect-rune init` template the same way: it installs the
+tarballs in an empty folder, runs `npx effect-rune init app`, points the new app's
+`@just-be/effect-rune` at the tarball (that version is not on the registry yet), then runs
+`npm install`, `npm run check` (`tsc`) and `effect-rune --version` in it. 0.1.0 shipped a
+template that failed its own typecheck. Apps type-check the library's `.ts` sources with the
+template's tsconfig (`lib: ["es2022"]`, `types: []`), so `src/` must not use DOM or Node
+globals directly: `src/globals.ts` types the few it needs, and the library's `bun run check`
+also runs `tsc -p tsconfig.bare.json` (those settings) so a new use fails before packing.
 
 `.github/workflows/release.yml` is manual (Actions → release → Run workflow). It builds the
 runner on `macos-15` (darwin-arm64), `macos-15-intel` (darwin-x64), `ubuntu-22.04`

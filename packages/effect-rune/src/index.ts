@@ -15,6 +15,7 @@ import * as Fiber from "effect/Fiber"
 import type * as Scope from "effect/Scope"
 import { type Adapter, makeAdapter, type Transport } from "./adapter.ts"
 import { type LiveValue, RuneHost } from "./command.ts"
+import { console, queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello } from "./protocol/index.ts"
 import type { Elements } from "./vocabulary.ts"
 

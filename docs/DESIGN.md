@@ -886,8 +886,10 @@ What differs, and what was settled along the way:
   `macos-15` (arm64) and `macos-15-intel` (x64), packs, uploads the tarballs as artifacts, and
   publishes only with `publish: true` and the `npm` environment's approval, by npm trusted
   publishing (OIDC, no token; set up once by `scripts/npm-bootstrap.sh`, which publishes a
-  `0.0.0` placeholder per name because npm trusts only existing packages). Nothing real is
-  published yet. Workspace and npm versions are `0.1.0`; release builds use
+  `0.0.0` placeholder per name because npm trusts only existing packages). 0.1.0 was published
+  this way (release run 46934787212, with provenance). Its `init` template failed its own
+  `npm run check`, so 0.1.1 fixes it (`src/globals.ts`, `RuneApp.run(App, {})`) and CI gains
+  `scripts/init-check.mjs`. Workspace and npm versions are `0.1.1`; release builds use
   thin LTO and strip. **Size**: the arm64 runner is 34 MB (16 MB as a tarball), larger than the
   20–30 MB guess, mostly Rune (wgpu, text shaping, Kit) plus QuickJS; no themes to split out.
 - **Tests added in M4**: runner `config` and `services` unit tests (argv parsing, files,
