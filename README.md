@@ -3,7 +3,8 @@
 Render Effect UI components in native Rust apps with [Rune](https://github.com/anomalyco/rune). The Rune counterpart of [effect-swiftui](https://github.com/tanvesh01/effect-swiftui).
 
 Status: M7 (packaging): `npx effect-rune package app.ts` makes a signed macOS `.app`, a Windows
-MSI or a Linux AppImage, and packaged apps get notifications (`RuneNotify`). M6 (iOS): the library runs in native iOS apps; the counter runs on the iOS simulator
+MSI or a Linux AppImage, and packaged apps get notifications (`RuneNotify`). The MSI has not been
+built or installed in CI yet (GitHub Actions billing blocked it; docs/DESIGN.md, "M7 as built"). M6 (iOS): the library runs in native iOS apps; the counter runs on the iOS simulator
 (`examples/counter-ios`, an Xcode project). M5: TS-only apps run with `npx effect-rune run app.ts`, no Rust
 needed, on macOS (arm64, x64), Linux (x64, arm64; glibc 2.35+) and Windows (x64), with
 `--watch` hot reload and standard services (HTTP, preferences, files, shell, clipboard,

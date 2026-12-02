@@ -648,7 +648,7 @@ effect-rune/
 | M4 | Runner (macOS) | `effect-rune run/bundle/init` CLI, esbuild bundling with source maps, `--watch` reload (keeping Model state through `@effect/ui`'s `hot` hook where it applies), window options from `package.json`, `Registry::kit()`, standard services (HTTP, preferences, files, shell), custom runners via `Runner`, `@just-be/effect-rune-darwin-*` packages from CI, `examples/todo-ts`. Done when `npm i @just-be/effect-rune && npx effect-rune run app.ts` opens the todo app on a clean Mac. |
 | M5 | Windows, Linux | CI on both; runner packages for `linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`. Done when `todo-ts` runs from `npx effect-rune run` on each. |
 | M6 | iOS | Library on `aarch64-apple-ios` (compile verified), Rune's iOS shell, counter on a simulator. No runner on iOS (apps there are built in Xcode anyway). |
-| M7 | App packaging | `effect-rune package`: signed, notarized `.app`; MSI; AppImage (section 6.3). Done when `todo-ts` installs and runs from each on a clean machine. |
+| M7 | App packaging | `effect-rune package`: signed, notarized `.app`; MSI; AppImage (section 6.3). Done when `todo-ts` installs and runs from each on a clean machine. Accepted with the Windows MSI and the clean-machine jobs not yet run (CI billing; "M7 as built"). |
 
 ### M1 as built (changes to the plan above)
 
@@ -1071,6 +1071,11 @@ downloaded package alone (no Rust, Bun or repo dependencies). Notarization and W
 signing are implemented but have not run: they need the user's credentials (CONTRIBUTING.md,
 "Packaging apps").
 
+**Accepted with Windows unverified.** M7 was accepted and merged with the macOS `.app` and
+the Linux AppImage verified (locally and in CI), but the Windows MSI build and install and
+the `installed-*` fresh-VM jobs on every platform not yet run: GitHub Actions billing
+blocked CI. They must be verified once CI runs again (see CI below).
+
 - **One `app` folder in every format.** The package holds the runner binary (renamed to the
   app's slug, e.g. `todos`) and an `app` folder: `app.json` (the runner's arguments, as
   `effect-rune run` would pass them: `--title=Todos --size=520x640 ... app.js`), the production
@@ -1126,7 +1131,7 @@ signing are implemented but have not run: they need the user's credentials (CONT
 - **Measured** (todo-ts, release runner without tooling, arm64 Mac): `.app` 31 MB, zip
   14.4 MB (runner 32 MB, bundle 197 KB + 386 KB map). CI packages hold the debug runner with
   Rune's tooling, so they are larger: zip 18.6 MB (53.5 MB installed), AppImage 24.1 MB
-  (x86_64); the MSI has not built yet (see CI below). The arm64 Linux AppImage (Docker on a Mac) was 17.5 MB.
+  (x86_64); the MSI's size is unknown, as it has not built yet (see CI below). The arm64 Linux AppImage (Docker on a Mac) was 17.5 MB.
 - **CI**: the `check` matrix gained "package smoke test" (WiX on Windows, appimagetool on
   Linux), uploading each package as `todo-ts-<platform>`; `installed-<platform>` jobs then run
   `scripts/package-smoke.mjs --package <file>` on a fresh `macos-15`, `ubuntu-24.04` (only
@@ -1134,8 +1139,11 @@ signing are implemented but have not run: they need the user's credentials (CONT
   46843565634 passed the package smoke test on macOS and Linux; Windows failed first on the
   `wix` lookup, then (46847955380) on WIX0230 (per-user components need explicit GUIDs), both
   fixed; the run after that (46851959552) was not started by GitHub (account billing), so the
-  MSI install and the `installed-*` jobs have not run yet. **M7 is not done until they pass.**
-- **Not done**: a notarized build and a signed MSI (no credentials), universal or x64 macOS
+  MSI build and install and the `installed-*` jobs have not run. M7 was accepted without
+  them. **To do once CI runs again**: run `ci.yml`, fix whatever the Windows package smoke
+  test shows, and confirm all three `installed-*` jobs pass; then record the MSI size here.
+- **Not done**: Windows MSI verification and the `installed-*` jobs (CI billing, above), a
+  notarized build and a signed MSI (no credentials), universal or x64 macOS
   builds (the package is the build machine's arch), MSI for arm64, auto-update, file
   associations and URL schemes (`rune-notify`'s activation scheme is not wired), Flatpak or
   `.deb`, DMG.
