@@ -4,7 +4,7 @@
  * frame. Bind a property with `.live("opacity", "pulse")` in the view, then drive it with
  * `RuneLive.set` or a `RuneLive.drive` Subscription.
  */
-import * as Subscription from "@effect/ui/Subscription"
+import { Subscription } from "effect/ui"
 import * as Effect from "effect/Effect"
 import * as Stream from "effect/Stream"
 import { type LiveValue, RuneHost } from "./command.ts"

@@ -29,7 +29,7 @@ pub struct Hello {
     pub adapter: String,
 }
 
-/// JS → UI thread, one per `@effect/ui` flush (and one empty reply per input event that changed
+/// JS → UI thread, one per `effect/ui` flush (and one empty reply per input event that changed
 /// nothing, so a held frame is released at once).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -101,7 +101,7 @@ pub enum Kind {
 pub struct NodeRecord {
     pub id: NodeId,
     pub kind: Kind,
-    /// The `@effect/ui` key, when the author set one. Becomes the Rune element key.
+    /// The `effect/ui` key, when the author set one. Becomes the Rune element key.
     #[serde(default)]
     pub key: Option<String>,
     /// Text nodes only.
@@ -178,7 +178,7 @@ pub struct Event {
     pub rev: u32,
 }
 
-/// How Rune animates a commit (section 4.7). `@effect/ui`'s `$.viewTransition(types)` picks
+/// How Rune animates a commit (section 4.7). `effect/ui`'s `$.viewTransition(types)` picks
 /// one for its flush: `["instant"]` is `Instant`, `["spring:<secs>[:<bounce>]"]` is `Spring`,
 /// anything else `Animated`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]

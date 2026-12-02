@@ -8,7 +8,7 @@ import type { Style } from "./Style";
  */
 export type NodeRecord = { id: number, kind: Kind, 
 /**
- * The `@effect/ui` key, when the author set one. Becomes the Rune element key.
+ * The `effect/ui` key, when the author set one. Becomes the Rune element key.
  */
 key?: string, 
 /**

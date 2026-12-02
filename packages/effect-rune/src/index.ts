@@ -1,5 +1,5 @@
 /**
- * `@just-be/effect-rune`: render `@effect/ui` components natively with Rune.
+ * `@just-be/effect-rune`: render `effect/ui` components natively with Rune.
  *
  * ```ts
  * import { component, RuneApp } from "@just-be/effect-rune"
@@ -7,8 +7,8 @@
  * RuneApp.run(Counter, {})
  * ```
  */
-import type * as Component from "@effect/ui/Component"
-import * as Renderer from "@effect/ui/Renderer"
+import type { Component } from "effect/ui"
+import { Renderer } from "effect/ui"
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
@@ -72,7 +72,7 @@ export type Root<Props> = Component.Members<
 export const mount = <Props>(
   adapter: Adapter,
   root: Root<Props>,
-  props: NoInfer<Props>,
+  props: Component.PropsInput<NoInfer<Props>>,
   native: NativeHost = detached
 ) =>
   Effect.suspend(() => {
@@ -141,7 +141,7 @@ export const RuneApp = {
    * Runs `root` in the native surface until the window closes. Rust calls `__rune.close()` on
    * shutdown, which interrupts the app and waits for its finalizers. Returns that same close.
    */
-  run<Props>(root: Root<Props>, props: NoInfer<Props>, options: RuneAppOptions = {}): () => Promise<void> {
+  run<Props>(root: Root<Props>, props: Component.PropsInput<NoInfer<Props>>, options: RuneAppOptions = {}): () => Promise<void> {
     const bridge = globalThis.__rune
     if (bridge?.native !== true) {
       throw new Error("@just-be/effect-rune: RuneApp.run needs the effect-rune-js runtime")
@@ -169,7 +169,7 @@ export const RuneApp = {
   runWith<Props>(
     transport: Transport,
     root: Root<Props>,
-    props: NoInfer<Props>,
+    props: Component.PropsInput<NoInfer<Props>>,
     events: Pick<NativeBridge, "dispatch" | "close">,
     native: NativeHost = detached,
     options: RuneAppOptions = {}

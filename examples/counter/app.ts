@@ -1,11 +1,10 @@
 /**
- * The M1 demo: an `@effect/ui` counter rendered natively by Rune.
+ * The M1 demo: an `effect/ui` counter rendered natively by Rune.
  *
- * Model and update are plain `@effect/ui`; only the view's tags are Rune's. "Add later" runs a
+ * Model and update are plain `effect/ui`; only the view's tags are Rune's. "Add later" runs a
  * Command that sleeps, which exercises the effect-js thread's timers.
  */
-import * as Command from "@effect/ui/Command"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Command, UiSchema } from "effect/ui"
 import { component } from "@just-be/effect-rune"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"

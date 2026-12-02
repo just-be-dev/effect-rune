@@ -3,7 +3,7 @@
  * per-node motion styles, `Live` bindings and values, `virtualList`, Kit `list`, and host
  * function calls with their cancellation.
  */
-import * as UiSchema from "@effect/ui/UiSchema"
+import { UiSchema } from "effect/ui"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
 import * as Schema from "effect/Schema"

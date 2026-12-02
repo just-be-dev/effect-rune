@@ -10,8 +10,7 @@
  * // update: $.run(RuneCommand.focus(Name, () => Message.Focused()))
  * ```
  */
-import * as Command from "@effect/ui/Command"
-import * as Renderer from "@effect/ui/Renderer"
+import { Command, Renderer } from "effect/ui"
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
@@ -41,7 +40,7 @@ export class RuneHost extends Context.Service<RuneHost, {
 /** What a `Live` value holds: a number, or a point for `offset`. */
 export type LiveValue = number | readonly [number, number]
 
-declare module "@effect/ui/Command" {
+declare module "effect/ui/Command" {
   interface FrameworkServices {
     readonly RuneHost: RuneHost
   }
@@ -57,10 +56,10 @@ export interface ScrollOptions {
   readonly block?: "nearest" | "center" | undefined
 }
 
-// @effect/ui runs Commands marked with this symbol right after the render commit (as its
+// effect/ui runs Commands marked with this symbol right after the render commit (as its
 // HtmlCommand ref Commands are), so the ref resolves to the node that render made. The symbol is
-// internal to @effect/ui; `Symbol.for` gives the same one.
-const onCommit: unique symbol = Symbol.for("@effect/ui/Command/onCommit") as any
+// internal to effect/ui; `Symbol.for` gives the same one.
+const onCommit: unique symbol = Symbol.for("effect/ui/Command/onCommit") as any
 const onCommitOptions = <const In extends Command.ArgsInput>(args: In): { readonly args: In } =>
   ({ args, [onCommit]: true }) as { readonly args: In }
 

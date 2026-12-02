@@ -1,6 +1,6 @@
 [package]
 name = "effect-rune-runner"
-description = "Runs a TS-only @effect/ui app: the `effect-rune-runner` binary behind `effect-rune run`, and the Runner builder for custom runners."
+description = "Runs a TS-only effect/ui app: the `effect-rune-runner` binary behind `effect-rune run`, and the Runner builder for custom runners."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

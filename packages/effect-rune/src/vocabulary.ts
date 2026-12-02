@@ -9,8 +9,7 @@
  * )
  * ```
  */
-import * as Component from "@effect/ui/Component"
-import * as View from "@effect/ui/View"
+import { Component, View } from "effect/ui"
 import type { RuneNode } from "./adapter.ts"
 import * as Schema from "effect/Schema"
 import type {
@@ -27,7 +26,7 @@ import type {
 } from "./protocol/index.ts"
 
 const withStyle = <B extends View.ElementBuilder<any, any, any, any>>(b: B, style: Style): B => {
-  const current = b.props["style"] as Style | undefined
+  const current = b.elementProps["style"] as Style | undefined
   return b.prop("style", current === undefined ? style : { ...current, ...style })
 }
 
@@ -37,7 +36,7 @@ const withLive = <B extends View.ElementBuilder<any, any, any, any>>(
   live: string,
   smooth: SpringSpec | undefined
 ): B => {
-  const current = (b.props["live"] ?? []) as ReadonlyArray<LiveBinding>
+  const current = (b.elementProps["live"] ?? []) as ReadonlyArray<LiveBinding>
   const binding: LiveBinding = smooth === undefined ? { prop, live } : { prop, live, smooth }
   return b.prop("live", [...current.filter(l => l.prop !== prop), binding])
 }
@@ -177,14 +176,14 @@ export const vocabulary: View.Vocabulary<Elements> = {
     text: View.shorthand(new Layout("text")),
     spacer: new Leaf("spacer"),
     virtualList: View.shorthand(new VirtualList("virtualList")),
-    // SAFETY: not a builder but a group of them. @effect/ui only copies `tags` onto the helper's
+    // SAFETY: not a builder but a group of them. effect/ui only copies `tags` onto the helper's
     // prototype (View.ts `Object.assign(Made.prototype, elements.tags)`), so `h.kit.button` works.
     kit: kit as unknown as View.ElementBuilder<any, any, any, any>
   },
   textParents: ["text"]
 }
 
-/** Defines an `@effect/ui` component whose `h` has the Rune vocabulary. */
+/** Defines an `effect/ui` component whose `h` has the Rune vocabulary. */
 export const component: Component.Define<Elements> = Component.withElements(vocabulary)
 
 /** What `defineRuneView` takes besides the name. */

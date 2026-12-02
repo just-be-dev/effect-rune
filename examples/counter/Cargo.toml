@@ -1,6 +1,6 @@
 [package]
 name = "counter"
-description = "effect-rune M1 demo: an @effect/ui counter rendered natively with Rune."
+description = "effect-rune M1 demo: an effect/ui counter rendered natively with Rune."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

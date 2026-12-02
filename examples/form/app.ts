@@ -7,8 +7,7 @@
  * and Rust must take the Model's. "Slow model" makes each keystroke's `update` take 40 ms of
  * busy work, so replies fall behind typing.
  */
-import * as Renderer from "@effect/ui/Renderer"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Renderer, UiSchema } from "effect/ui"
 import { component, RuneCommand, type RuneNode } from "@just-be/effect-rune"
 import * as Schema from "effect/Schema"
 

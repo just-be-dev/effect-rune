@@ -1,4 +1,4 @@
-//! Render `@effect/ui` components as Rune elements.
+//! Render `effect/ui` components as Rune elements.
 //!
 //! The JS side (the `@just-be/effect-rune` adapter, run by `effect-rune-js` on its own thread)
 //! sends [`Commit`]s of full node records. An [`EffectView`] in the app's state applies them on

@@ -1,4 +1,4 @@
-//! `build.rs` helper: bundles an `@effect/ui` entry into `OUT_DIR` as one IIFE, so
+//! `build.rs` helper: bundles an `effect/ui` entry into `OUT_DIR` as one IIFE, so
 //! `cargo run -p <example>` is the only command (docs/DESIGN.md section 7).
 //!
 //! ```no_run

@@ -4,13 +4,11 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-/** The `@effect/ui` build this package is tested against (pkg.pr.new until it publishes). */
-const EFFECT_UI = "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750"
 /** The repo the runner crate comes from, for `--rust`. */
 const REPO = "https://github.com/just-be-dev/effect-rune"
 
 const appTs = `/** A counter: Model, Messages, update and a view of Rune tags and Kit controls. */
-import * as UiSchema from "@effect/ui/UiSchema"
+import { UiSchema } from "effect/ui"
 import { component } from "@just-be/effect-rune"
 import * as Schema from "effect/Schema"
 
@@ -155,9 +153,8 @@ export const init = (dir, options) => {
     },
     effectRune,
     dependencies: {
-      "@effect/ui": EFFECT_UI,
       "@just-be/effect-rune": `^${options.version}`,
-      effect: "^4.1.7"
+      effect: "^4.2.0"
     },
     devDependencies: { typescript: "^5.9.0" }
   }

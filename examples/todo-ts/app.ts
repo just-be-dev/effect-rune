@@ -5,8 +5,7 @@
  * the last open todo posts a notification (`RuneNotify`; on macOS only once packaged with
  * `effect-rune package`).
  */
-import * as Command from "@effect/ui/Command"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Command, UiSchema } from "effect/ui"
 import { component, RuneFiles, RuneNotify, RuneShell } from "@just-be/effect-rune"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"

@@ -1,16 +1,15 @@
 /**
- * The `@effect/ui` host for Rune (docs/DESIGN.md section 3).
+ * The `effect/ui` host for Rune (docs/DESIGN.md section 3).
  *
  * The node tree lives here, in JS, because `parentOf`/`nextOf` must answer synchronously. Host
- * calls mark the nodes they touch; `commit()` (called by `@effect/ui` once per flush) sends the
+ * calls mark the nodes they touch; `commit()` (called by `effect/ui` once per flush) sends the
  * full records of those nodes, and the ids of removed ones, through a `Transport`. Events from
  * Rust come back through `dispatch`.
  *
  * Nothing here knows about QuickJS: `RuneApp.run` connects it to the native `__rune` bridge, and
  * the tests connect it to a fake transport.
  */
-import type * as Renderer from "@effect/ui/Renderer"
-import type * as View from "@effect/ui/View"
+import type { Renderer, View } from "effect/ui"
 import { queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello, Kind, LiveBinding, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
@@ -104,7 +103,7 @@ export interface Adapter {
   dispatch(event: Event): void
   /** Sends the `Hello` handshake. `RuneApp.run` calls it before mounting. */
   hello(): void
-  /** Sends what changed since the last commit, if anything. `@effect/ui` calls it per flush. */
+  /** Sends what changed since the last commit, if anything. `effect/ui` calls it per flush. */
   commit(): void
   /**
    * Queues a focus or scroll request for Rust to carry out once it has applied the commit that
@@ -120,7 +119,7 @@ export interface AdapterOptions {
   /** Called when an event arrives for a node that is gone or has no handler for it. */
   readonly onStrayEvent?: ((event: Event) => void) | undefined
   /**
-   * Registers mounted roots with `@effect/ui`'s hot swap hook, so a reloaded module's components
+   * Registers mounted roots with `effect/ui`'s hot swap hook, so a reloaded module's components
    * replace the mounted ones and keep their Models (`effect-rune run --watch`).
    */
   readonly hot?: boolean | undefined
@@ -196,7 +195,7 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
 
   const host: Renderer.Host<RuneNode> = {
     elements: ["rune"],
-    // Toggles, sliders and text fields show what the Model says; @effect/ui re-sets these
+    // Toggles, sliders and text fields show what the Model says; effect/ui re-sets these
     // every flush, and after an event whose update did not follow the edit.
     controlled: new Set(["checked", "value"]),
     runsMounts: true,
@@ -283,7 +282,7 @@ export const makeAdapter = (transport: Transport, options: AdapterOptions = {}):
       if (node.on.join(",") !== before) touch(node)
     },
     commit: () => adapter.commit(),
-    // A flush whose update asked for `$.viewTransition(types)`. `@effect/ui` renders the rest of
+    // A flush whose update asked for `$.viewTransition(types)`. `effect/ui` renders the rest of
     // the flush after `update` (deferred), so the motion rides on the next commit that sends
     // anything, then goes back to Default.
     viewTransition(update, types) {

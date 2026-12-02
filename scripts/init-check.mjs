@@ -11,7 +11,7 @@
 // folder, runs `npx effect-rune init app` from there, points the new app's dependency at the same
 // tarballs (the version is not on the registry yet), then `npm install` and `npm run check` in
 // it, and `effect-rune --version` (the runner is found and matches). Needs the network for
-// `effect`, `@effect/ui` and `typescript`.
+// `effect` and `typescript`.
 import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as os from "node:os"

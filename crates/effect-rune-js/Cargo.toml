@@ -1,6 +1,6 @@
 [package]
 name = "effect-rune-js"
-description = "EffectRuntime: runs an @effect/ui bundle in QuickJS on its own thread and feeds an EffectView."
+description = "EffectRuntime: runs an effect/ui bundle in QuickJS on its own thread and feeds an EffectView."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

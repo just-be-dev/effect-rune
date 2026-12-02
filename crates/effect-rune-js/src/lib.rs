@@ -1,4 +1,4 @@
-//! [`EffectRuntime`]: runs an `@effect/ui` bundle in QuickJS on its own `effect-js` thread and
+//! [`EffectRuntime`]: runs an `effect/ui` bundle in QuickJS on its own `effect-js` thread and
 //! feeds the [`EffectView`] in a Rune app's state (docs/DESIGN.md sections 2 and 3.4).
 //!
 //! The thread owns the QuickJS runtime (it is `!Send`) and runs one loop: settle microtasks and
@@ -152,7 +152,7 @@ pub struct Options {
     pub log: LogSink,
     /// The async Rust functions the script may call (`RuneHostFn.call`).
     pub host: HostFunctions,
-    /// Mount with `@effect/ui`'s hot hook (`RuneApp.run`'s `hot` default), for
+    /// Mount with `effect/ui`'s hot hook (`RuneApp.run`'s `hot` default), for
     /// [`Reloader::hot`]. `effect-rune run --watch` sets it.
     pub hot: bool,
 }
@@ -209,7 +209,7 @@ pub struct Reloader {
 
 impl Reloader {
     /// Evaluates `app` (the app part of a dev bundle, whose vendor part is already loaded) in the
-    /// running script and swaps its components through `@effect/ui`'s hot hook, keeping their
+    /// running script and swaps its components through `effect/ui`'s hot hook, keeping their
     /// Models. `Ok(true)` when every change swapped; `Ok(false)` when it needs a full reload (a
     /// component's Model schema or structure changed, the app is not mounted with `hot`); `Err`
     /// when the new code threw or the script is gone. Blocks until the `effect-js` thread

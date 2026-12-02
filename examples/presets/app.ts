@@ -5,8 +5,7 @@
  * mounts a child component whose Subscription ticks while it is shown: hiding it closes its
  * scope, which stops the stream and runs its finalizer.
  */
-import * as Subscription from "@effect/ui/Subscription"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Subscription, UiSchema } from "effect/ui"
 import { component, defineRuneContainer, defineRuneView, type Style } from "@just-be/effect-rune"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"

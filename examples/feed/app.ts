@@ -4,9 +4,7 @@
  * spring into place; a Kit list of topics with a search field; a loading dot whose opacity is a
  * `Live` value driven from a Stream (no commits); and live polling that prepends new stories.
  */
-import * as Command from "@effect/ui/Command"
-import * as Subscription from "@effect/ui/Subscription"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Command, Subscription, UiSchema } from "effect/ui"
 import { component, RuneHostFn, RuneLive } from "@just-be/effect-rune"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"

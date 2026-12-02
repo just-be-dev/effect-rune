@@ -1,5 +1,5 @@
 //! The runner (docs/DESIGN.md section 6.2): a prebuilt Rune host that runs a TS-only
-//! `@effect/ui` app. `effect-rune run app.ts` bundles the app and starts the
+//! `effect/ui` app. `effect-rune run app.ts` bundles the app and starts the
 //! `effect-rune-runner` binary on it; the binary is [`Runner::from_args`] then
 //! [`Runner::run`].
 //!
@@ -285,7 +285,7 @@ impl Runner {
             s.start();
             s
         })
-        // Runs the app's finalizers (its `@effect/ui` scope) before the process ends.
+        // Runs the app's finalizers (its `effect/ui` scope) before the process ends.
         .on_quit(|s, _| s.stop())
     }
 

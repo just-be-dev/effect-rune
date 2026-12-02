@@ -1,6 +1,6 @@
 {
   "name": "@just-be/effect-rune",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Render Effect UI components natively with Rune.",
   "license": "MIT",
   "repository": {
@@ -18,14 +18,12 @@
     "test": "bun test"
   },
   "peerDependencies": {
-    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750",
-    "effect": "^4.1.7"
+    "effect": "^4.2.0"
   },
   "devDependencies": {
-    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@82a1750",
     "@types/bun": "1.3.14",
     "@types/node": "26.6.11",
-    "effect": "4.1.7",
+    "effect": "4.2.0",
     "typescript": "7.0.2"
   },
   "dependencies": {

@@ -4,33 +4,34 @@ Status: draft for review, v6. No code yet beyond the throwaway checks in
 [`spikes/`](../spikes/README.md).
 
 effect-rune lets you write a UI in TypeScript with [Effect](https://effect.website) v4 and
-[`@effect/ui`](https://github.com/Effect-TS/ui) (components, Model, messages, Commands), and show it
-in a [Rune](https://github.com/anomalyco/rune) window. The TypeScript side is an `@effect/ui`
+Effect UI ([`effect/ui`](https://effect.website), in core since Effect 4.2: components, Model,
+messages, Commands), and show it
+in a [Rune](https://github.com/anomalyco/rune) window. The TypeScript side is an `effect/ui`
 host; the Rust side is a Rune app that renders what that host commits. It ships two ways
 (section 6): as a **library** you embed in your own Rune app, and as a prebuilt **runner**
 (`effect-rune run app.ts`) so TS developers need no Rust or Rune setup.
 
 effect-rune is for native apps on the platforms Rune supports natively: macOS, Windows and Linux
-first, then iOS. It does not target the web: `@effect/ui` already renders to the DOM there, so a
+first, then iOS. It does not target the web: `effect/ui` already renders to the DOM there, so a
 browser build of the same app needs no Rune.
 
 | Part | What it is |
 | --- | --- |
-| npm `@just-be/effect-rune` | `Host<RuneNode>` for `@effect/ui`, the `h`/`kit` vocabulary, `defineRuneView`, the `effect-rune` CLI |
+| npm `@just-be/effect-rune` | `Host<RuneNode>` for `effect/ui`, the `h`/`kit` vocabulary, `defineRuneView`, the `effect-rune` CLI |
 | JS runtime | QuickJS via `rquickjs` on its own `effect-js` thread |
 | Bridge | one `Commit` per flush: the records of changed nodes, as owned Rust data |
 | Rust side | a plain-data `EffectView` in the Rune app's state, turned into `El`s by the view function |
 | App-supplied views | `Registration` (serde props and events, builds an `El`), the same API the built-in Kit controls use |
 | Runner | prebuilt binary from npm: Kit controls, standard host services, no Rust needed |
 
-Versions this design was checked against: `effect` 4.1.7, `@effect/ui` from `pkg.pr.new` at
-`82a1750` (Effect-TS/ui main is at `85b64f6`), Rune `45e2375`, rquickjs 0.15.0 (quickjs-ng 0.18).
+Versions this design was checked against: `effect` 4.2.0 (Effect UI as `effect/ui`; before 0.2.0
+this used the preview `@effect/ui` package from `pkg.pr.new`), Rune `45e2375`, rquickjs 0.15.0 (quickjs-ng 0.18).
 
 ## 1. Architecture
 
 ### 1.1 The two models we connect
 
-**`@effect/ui`** keeps the Model, runs `update` and Commands as Effects, diffs views, and drives a
+**`effect/ui`** keeps the Model, runs `update` and Commands as Effects, diffs views, and drives a
 `Host<Node>` imperatively: `createElement`, `createText`, `setText`, `setProp`, `insertBefore`,
 `remove`, `parentOf`, `nextOf`, `setEvents`, then `commit()` once at the end of each flush. The host
 also declares `controlled` props (re-applied after a user edit the Model did not follow) and may
@@ -49,7 +50,7 @@ that `Tx`'s motion. Today one thread does view, layout, animation and paint (`AR
 So in Rune's terms, the UI an Effect program renders is **state**: a description of nodes that the
 view function turns into `El`s, like any other Rune app's state. That is the whole design:
 
-- the JS side reduces `@effect/ui`'s imperative host calls to a **record per changed node** and
+- the JS side reduces `effect/ui`'s imperative host calls to a **record per changed node** and
   ships one `Commit` per flush;
 - the Rust side keeps those records in an `EffectView` inside `S`, and the app's `view` calls
   `s.effect.view(cx)`, which builds `El`s with Rune primitives, Kit controls and app registrations;
@@ -63,7 +64,7 @@ Rune app, except that rune-luau's VM runs on the UI thread and ours does not.
 ```mermaid
 flowchart LR
   subgraph JST["effect-js thread (owns QuickJS)"]
-    C["@effect/ui components<br/>Model · update · Commands"] --> R["@effect/ui Renderer<br/>diff, keys, lifetimes"]
+    C["effect/ui components<br/>Model · update · Commands"] --> R["effect/ui Renderer<br/>diff, keys, lifetimes"]
     R --> H["effect-rune adapter<br/>Host&lt;RuneNode&gt;: JS-side tree, dirty set"]
     H -- "commit(): Commit {upsert, drop, requests, motion}" --> ENC["encode to Rust types<br/>(rquickjs → serde)"]
     LOOP["event loop: recv_timeout(next timer)<br/>drain microtasks · run timers · host IO completions"] --> C
@@ -87,7 +88,7 @@ One interaction:
    `Event { node: 12, name: "press" }` on a channel (a few hundred ns) and calls
    `tx.hold_frame(..)` so the press and its reply can paint in the same frame. Rune's own press
    feedback (pressed state, `pressScale`) is local and immediate.
-2. The `effect-js` thread wakes, calls the adapter's dispatch, `@effect/ui` runs `update` and
+2. The `effect-js` thread wakes, calls the adapter's dispatch, `effect/ui` runs `update` and
    schedules a flush; the loop drains microtasks and due timers.
 3. The flush calls the host; the host marks nodes dirty; `commit()` turns the dirty set into a
    `Commit` of owned Rust values and posts it with `AppHandle::update`.
@@ -105,7 +106,7 @@ produce commits whenever they finish; the UI thread never polls JS.
 
 effect-rune runs the bundle in QuickJS (the quickjs-ng fork) through
 [`rquickjs`](https://github.com/DelSkayn/rquickjs) 0.15, in the `effect-rune-js` crate. It runs
-Effect v4.1.7 and `@effect/ui` unmodified, adds about 1 MB to the binary, and builds with `cc` alone
+Effect v4.2 (with `effect/ui`) unmodified, adds about 1 MB to the binary, and builds with `cc` alone
 for macOS, Windows, Linux and iOS (no JIT, so nothing iOS forbids).
 
 ### What the bundle gets
@@ -153,7 +154,7 @@ Idle, the thread blocks on its inbox and uses no CPU. The spike runs this loop: 
 - **Memory**: `Runtime::set_memory_limit` (default 64 MB; the counter uses 1.2 MB of heap).
 - **Exceptions**: an uncaught error on start, or a dead runtime later, is sent as a `Commit` that
   marks the surface failed; the view shows an error card with the message and stack, as rune-luau
-  does. Failures inside components are `@effect/ui`'s to isolate and never reach us.
+  does. Failures inside components are `effect/ui`'s to isolate and never reach us.
 - **Stack**: the thread gets an 8 MB stack and `Runtime::set_max_stack_size` slightly below it.
 
 ### Startup
@@ -179,7 +180,7 @@ linking fails.
 
 ### 3.1 Design choice
 
-`@effect/ui` dictates the JS-facing side (the `Host<Node>` interface). What crosses into Rust is
+`effect/ui` dictates the JS-facing side (the `Host<Node>` interface). What crosses into Rust is
 ours to choose, and Rune wants **state, not instructions**: its view function describes the whole
 UI from data, and its diff, keys and motion do the rest. So the adapter does not forward host ops.
 It keeps the node tree in JS (it needs it anyway: `parentOf`/`nextOf` must answer synchronously),
@@ -205,7 +206,7 @@ the two sides cannot drift.
 /// JS → UI thread, once at startup: protocol version, adapter version.
 struct Hello { protocol: u32, adapter: String }
 
-/// JS → UI thread, one per @effect/ui flush.
+/// JS → UI thread, one per effect/ui flush.
 struct Commit {
     seq: u64,
     upsert: Vec<NodeRecord>,      // new or changed nodes, full records
@@ -218,7 +219,7 @@ struct Commit {
 struct NodeRecord {
     id: NodeId,                   // u32, allocated in JS, 0 = root
     kind: Kind,                   // Row, Col, Box, Text, Spacer, VirtualList, Registered(Name)
-    key: Option<String>,          // the @effect/ui key if the author set one
+    key: Option<String>,          // the effect/ui key if the author set one
     text: Option<String>,         // Text nodes
     style: Style,                 // typed layout/paint props (section 4.4)
     props: serde_json::Value,     // props for registered kinds, decoded by the registration
@@ -261,7 +262,7 @@ calls the adapter's dispatch.
 - **Budget**: a long synchronous JS computation does not freeze the window; it only delays
   replies. The time and memory limits in section 2 stop runaway code.
 - **Teardown**: dropping the `EffectRuntime` (or closing the window) sends `Shutdown`; the JS thread
-  runs the `onClose` releases (`@effect/ui` scope finalizers, including async ones) until they
+  runs the `onClose` releases (`effect/ui` scope finalizers, including async ones) until they
   settle or a timeout passes, then exits.
 
 ## 4. Mapping onto Rune
@@ -288,7 +289,7 @@ ancestors, applies `requests` through `Tx` (focus, scroll), and sets the commit'
 `view` walks from the root; each node becomes
 `rune::memo(format!("fx{surface}:{id}"), version, || build(node))`, so a press that changes one label
 rebuilds one path. Every `El` gets `.key(..)`: the author's key, else `fx{surface}:{id}`.
-`@effect/ui` keeps a keyed node's identity when siblings move, so ids are stable keys and Rune's
+`effect/ui` keeps a keyed node's identity when siblings move, so ids are stable keys and Rune's
 springs, focus and scroll state follow the right element.
 
 The `lens` lets handlers and Kit controls reach node-local state in `S` (a text field's `TextEdit`,
@@ -319,7 +320,7 @@ The first five are button, text field, toggle, slider and list; the rest follow 
 
 ### 4.3 Controlled inputs across a thread
 
-`@effect/ui` treats `checked`/`value` as controlled: the Model decides the value, and a user edit the
+`effect/ui` treats `checked`/`value` as controlled: the Model decides the value, and a user edit the
 Model rejects must be put back. Here the edit happens
 on the UI thread and the Model answers a moment later, so we use revisions:
 
@@ -354,7 +355,7 @@ Text nodes become `rune::text(value)` with the inherited text style; `text` acce
 
 ### 4.6 Lists and keys
 
-`@effect/ui` does the keyed diff; we only see the resulting children order. `virtualList` maps to
+`effect/ui` does the keyed diff; we only see the resulting children order. `virtualList` maps to
 Rune's virtual rows: Rune asks the view for the rows in view, and since `view` cannot call into JS,
 JS sends records for every row (cheap data) and `virtual_rows(count, key, build)` builds `El`s only
 for visible rows from those records in `&S`, with `virtual_rows_version` bumped when the row list
@@ -371,7 +372,7 @@ Animation stays in Rune; JS describes intent:
   (`"fade slide-up:24 spring:0.25"`), become Rune transitions, shared-element flights and layout
   springs.
 - **Per commit**: `Commit.motion` sets the `Tx` in `apply`: `Default` (what Rune would do for the
-  input that caused it: springs after a press), `Instant`, `Spring(name)`. `@effect/ui`'s
+  input that caused it: springs after a press), `Instant`, `Spring(name)`. `effect/ui`'s
   `$.viewTransition` sets it for its flush through the host's `viewTransition` member, and a message
   can carry one (`.on("press", Msg.Next, { motion: "snappy" })`).
 - **Continuous values**: a JS `Stream` or `SubscriptionRef` bound to `opacity`, `offset`, `scale`,
@@ -492,7 +493,7 @@ Every TS entry ends the same way, so one file works in both:
 
 ```ts
 import { RuneApp } from "@just-be/effect-rune"
-RuneApp.run(App) // App: the root @effect/ui component
+RuneApp.run(App) // App: the root effect/ui component
 ```
 
 `RuneApp.run` connects to the `__rune` globals from the native prelude. Before the first commit it
@@ -514,7 +515,7 @@ build dependencies.
 **Commands** (the `effect-rune` npm bin):
 
 - `effect-rune run app.ts`: bundle, open a window, run. `--watch` rebuilds on save and reloads the
-  bundle in the open window (`@effect/ui`'s `hot` hook keeps Model state where it can).
+  bundle in the open window (`effect/ui`'s `hot` hook keeps Model state where it can).
 - `effect-rune bundle app.ts -o app.js`: the bundle alone (what `effect-rune-build` calls too, so
   library and runner bundles are built the same way).
 - `effect-rune init [--rust]`: a new TS app, or with `--rust` a custom runner crate next to it.
@@ -618,8 +619,7 @@ effect-rune/
 └── docs/DESIGN.md
 ```
 
-- npm `@just-be/effect-rune` (bin `effect-rune`): peer deps `effect ^4.1.7`, `@effect/ui` (pinned to the build we test until it
-  publishes); dependency `esbuild`; `optionalDependencies` on the `@just-be/effect-rune-<os>-<arch>`
+- npm `@just-be/effect-rune` (bin `effect-rune`): peer dep `effect ^4.2.0` (Effect UI is `effect/ui` in it); dependency `esbuild`; `optionalDependencies` on the `@just-be/effect-rune-<os>-<arch>`
   platform packages, same version. Subpaths: `@just-be/effect-rune/services` (standard host
   services), `@just-be/effect-rune/runtime` (the native prelude's polyfills, for tests). `bin`: `effect-rune`.
 - crates: `effect-rune` does not depend on QuickJS (it only needs the protocol types and an
@@ -645,7 +645,7 @@ effect-rune/
 | M1 | Counter (library) | `effect-js` thread with timers and teardown; adapter (`Host` → dirty set → `Commit`), `Hello` handshake, `RuneApp.run`; `EffectView` apply + memoized view; `row`/`col`/`box`/`text`/`spacer`; Kit `button`/`toggle`/`slider`; `hold_frame` on events. Tests: TS adapter against a fake transport; Rust apply/view unit tests; headless Rune run that presses the button and reads the element tree. |
 | M2 | Real apps (library) | Registrations (leaf, container, typed events, schema fixture test), `textField` with revisioned controlled values, `scroll`, full `style`, Kit tokens, error cards, focus/scroll requests, `examples/presets` and `examples/form`. Headless tests for scoped lifetimes (acquire/release order, async finalizers) and failure isolation. |
 | M3 | Async, lists, motion (library) | Host functions with off-thread completion, `virtualList` (+ benchmark to decide windowing), Kit `list`, transitions, `matched`, commit motion, `Live` bindings, `examples/feed`. Bytecode precompile if startup > 50 ms. **The macOS library is complete here.** |
-| M4 | Runner (macOS) | `effect-rune run/bundle/init` CLI, esbuild bundling with source maps, `--watch` reload (keeping Model state through `@effect/ui`'s `hot` hook where it applies), window options from `package.json`, `Registry::kit()`, standard services (HTTP, preferences, files, shell), custom runners via `Runner`, `@just-be/effect-rune-darwin-*` packages from CI, `examples/todo-ts`. Done when `npm i @just-be/effect-rune && npx effect-rune run app.ts` opens the todo app on a clean Mac. |
+| M4 | Runner (macOS) | `effect-rune run/bundle/init` CLI, esbuild bundling with source maps, `--watch` reload (keeping Model state through `effect/ui`'s `hot` hook where it applies), window options from `package.json`, `Registry::kit()`, standard services (HTTP, preferences, files, shell), custom runners via `Runner`, `@just-be/effect-rune-darwin-*` packages from CI, `examples/todo-ts`. Done when `npm i @just-be/effect-rune && npx effect-rune run app.ts` opens the todo app on a clean Mac. |
 | M5 | Windows, Linux | CI on both; runner packages for `linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`. Done when `todo-ts` runs from `npx effect-rune run` on each. |
 | M6 | iOS | Library on `aarch64-apple-ios` (compile verified), Rune's iOS shell, counter on a simulator. No runner on iOS (apps there are built in Xcode anyway). |
 | M7 | App packaging | `effect-rune package`: signed, notarized `.app`; MSI; AppImage (section 6.3). Done when `todo-ts` installs and runs from each on a clean machine. |
@@ -700,7 +700,7 @@ effect-rune/
   input's `TextEdit` into the memo versions, so typing re-renders the field's path at once.
 - **Focus and scroll are Commands**, `RuneCommand.focus(ref, f, { ring })`, `blur`,
   `scrollIntoView(ref, f, { block: "center" })`, `scrollToBottom`, mirroring `HtmlCommand`:
-  they run right after the render commits (`@effect/ui`'s onCommit marker), resolve the ref,
+  they run right after the render commits (`effect/ui`'s onCommit marker), resolve the ref,
   and report `{ found }`. `found` says the ref named a live node in JS; Rust silently skips a
   key that is gone by the time the request lands. The adapter reaches the surface through a
   `RuneHost` service that `RuneApp` provides.
@@ -843,7 +843,7 @@ What differs, and what was settled along the way:
   `app.js` and the CLI writes `reload` on the runner's stdin (the plan had the binary watching
   the bundle file; the stdin line is simpler and has no partial-write race). The runner calls
   `Reloader::hot`, which evaluates the new `app.js` and swaps components through
-  `@effect/ui`'s `Symbol.for("@effect/ui/hot/swap")` hook (the app is mounted with `hot: true`
+  `effect/ui`'s `Symbol.for("effect/ui/hot/swap")` hook (the app is mounted with `hot: true`
   under `--watch`). A component keeps its Model when its Model schema still accepts the old
   value and its structure (layer, parts, subscriptions) is unchanged; otherwise the runner
   restarts the script (a full re-run is about 20 ms) and logs `restarting`. Reload costs about
@@ -889,8 +889,13 @@ What differs, and what was settled along the way:
   `0.0.0` placeholder per name because npm trusts only existing packages). 0.1.0 was published
   this way (release run 46934787212, with provenance). Its `init` template failed its own
   `npm run check`, so 0.1.1 fixes it (`src/globals.ts`, `RuneApp.run(App, {})`) and CI gains
-  `scripts/init-check.mjs`. Workspace and npm versions are `0.1.1`; release builds use
-  thin LTO and strip. **Size**: the arm64 runner is 34 MB (16 MB as a tarball), larger than the
+  `scripts/init-check.mjs`. 0.2.0 moves to Effect 4.2, which ships Effect UI in core as `effect/ui`:
+  the `@effect/ui` preview dependency is gone and the peer dependency is `effect ^4.2.0` (a
+  breaking change for apps). Effect UI grew on the way into core: the production counter bundle
+  is 227 KB minified / 80 KB gzipped (was 198 / 69), feed 244 / 86 KB (was 214 / 75), nearly all
+  of it new `effect/ui` internals (state codecs, serialization, layer and bound runs), and feed's
+  startup to first commit is ~23 ms (was ~20 ms). Workspace and npm versions are `0.2.0`; release
+  builds use thin LTO and strip. **Size**: the arm64 runner is 34 MB (16 MB as a tarball), larger than the
   20–30 MB guess, mostly Rune (wgpu, text shaping, Kit) plus QuickJS; no themes to split out.
 - **Tests added in M4**: runner `config` and `services` unit tests (argv parsing, files,
   `~`, shell output/timeout, HTTP round trip against a local server, prefs round trip);
@@ -925,7 +930,7 @@ through the `x86_64-pc-windows-gnu` target and built, tested and smoke-tested on
   release jobs check each binary on its own runner first.
 - **Install smoke test** (`scripts/smoke.mjs`), the "todo-ts runs from `npx effect-rune run`"
   check: in an empty temp folder, `npm install` the library tarball, this machine's platform
-  tarball, `effect` and `@effect/ui`; copy todo-ts's `app.ts`/`main.ts` and its `effectRune`
+  tarball and `effect`; copy todo-ts's `app.ts`/`main.ts` and its `effectRune`
   options; run `npx effect-rune run main.ts -- --script <json> --realtime --tree <out>`
   headless. The script clicks the draft field, types and submits three todos, and ticks the
   second. The test reads Rune's `--tree` JSON (the three labels, `2 items left`,
@@ -1155,10 +1160,10 @@ runs and (MSI) uninstalls in the `check` jobs, and installs and runs on a fresh 
 
 ### Risks
 
-1. **`@effect/ui` is pre-release and moving.** It ships only as `pkg.pr.new` builds; the one we
-   pin (`82a1750`) is already behind main (`85b64f6`), and `Host` is marked experimental with
-   members added over time. Effect v4's `main` breaks things after 4.1.7. Mitigation: pin both,
-   keep a fixture suite (lifetimes, failures, controlled inputs) as our regression check, keep the
+1. **Effect UI is new and marked unstable.** It ships in core since Effect 4.2 (`effect/ui`),
+   but its modules, `Renderer.Host` included, are `@stability unstable` and gain members over
+   time (4.2 added `createElement` props, `visible`, `fits`). Mitigation: peer on `^4.2.0`, pin
+   the exact version in dev, keep a fixture suite (lifetimes, failures, controlled inputs) as our regression check, keep the
    adapter small.
 2. **Rune is young and unpublished.** Git dependency on a fast-moving repo (`0.0.1`, large API), a
    moving toolchain pin, and APIs we lean on (`memo`, `AppHandle::update`, `hold_frame`, `Live`,
@@ -1186,7 +1191,7 @@ Rune's builder changes ourselves.
 ### Decided
 
 - **Ships two ways, native only**: library and prebuilt no-Rust runner (section 6), on Rune's
-  native platforms. No web target: `@effect/ui` already renders to the DOM.
+  native platforms. No web target: `effect/ui` already renders to the DOM.
 - **JS runtime**: rquickjs (section 2).
 - **npm**: the `@just-be` scope. `@just-be/effect-rune` (CLI command `effect-rune`),
   `@just-be/effect-rune-<os>-<arch>` for runner binaries.
@@ -1202,7 +1207,7 @@ No open questions remain for this draft.
 ## Appendix: spike results
 
 See [`spikes/README.md`](../spikes/README.md) to reproduce. Release builds on an M-series Mac, with
-Effect 4.1.7 + `@effect/ui@82a1750` bundles (180–206 KB minified IIFE) and a mock host. Times vary
+Effect 4.1.7 + `@effect/ui@82a1750` (the preview package) bundles (180–206 KB minified IIFE) and a mock host. Times vary
 by about 2× between runs on the same machine; ranges cover the runs we did.
 
 | rquickjs 0.15 | |

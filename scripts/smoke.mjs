@@ -8,7 +8,7 @@
 // usage: node scripts/smoke.mjs [--tarballs dist/npm] [--snap out.png] [--keep]
 //
 // It installs `@just-be/effect-rune` and this machine's platform package from --tarballs, plus
-// `effect` and `@effect/ui` from the registry (so it needs the network). Data folders go under
+// `effect` (which ships `effect/ui`) from the registry (so it needs the network). Data folders go under
 // the temp folder (RUNE_DIRS_ROOT), so it never touches the user's todos.
 import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
@@ -67,8 +67,7 @@ try {
     "--no-fund",
     runner,
     lib,
-    `effect@${libJson.devDependencies.effect}`,
-    libJson.devDependencies["@effect/ui"]
+    `effect@${libJson.devDependencies.effect}`
   ], dir)
   if (!fs.existsSync(path.join(dir, "node_modules", "@just-be", `effect-rune-${platform}`))) {
     throw new Error(`npm did not install @just-be/effect-rune-${platform}`)

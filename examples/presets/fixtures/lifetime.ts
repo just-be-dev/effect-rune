@@ -3,8 +3,7 @@
  * Every acquire and release is a `console.log` line the test reads back in order. Releases
  * sleep first, so they are async finalizers that teardown must wait for.
  */
-import * as Command from "@effect/ui/Command"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Command, UiSchema } from "effect/ui"
 import { component, RuneApp } from "@just-be/effect-rune"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"

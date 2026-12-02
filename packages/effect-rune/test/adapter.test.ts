@@ -1,9 +1,8 @@
 /**
- * The adapter against a fake transport: what a real `@effect/ui` mount sends, and how events
+ * The adapter against a fake transport: what a real `effect/ui` mount sends, and how events
  * come back. Plays the Rust side: keeps a mirror of the node table built from commits.
  */
-import * as Command from "@effect/ui/Command"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Command, UiSchema } from "effect/ui"
 import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
@@ -217,8 +216,8 @@ describe("adapter", () => {
 describe("host", () => {
   test("rejects unknown tags, attributes and props on layout tags", () => {
     const { host } = makeAdapter({ hello() {}, commit() {} })
-    expect(() => host.createElement("div")).toThrow(/unknown element/)
-    const row = host.createElement("row")
+    expect(() => host.createElement("div", {})).toThrow(/unknown element/)
+    const row = host.createElement("row", {})
     expect(() => host.setAttr(row, "class", "x")).toThrow(/no attribute/)
     expect(() => host.setProp(row, "label", "x")).toThrow(/no prop/)
   })
@@ -227,7 +226,7 @@ describe("host", () => {
     const commits: Array<Commit> = []
     const a = makeAdapter({ hello() {}, commit: c => void commits.push(c) })
     const { host, root } = a
-    const p1 = host.createElement("row"), p2 = host.createElement("col"), t = host.createText("x")
+    const p1 = host.createElement("row", {}), p2 = host.createElement("col", {}), t = host.createText("x")
     host.insertBefore(root, p1, undefined)
     host.insertBefore(root, p2, undefined)
     host.insertBefore(p1, t, undefined)

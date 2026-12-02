@@ -4,7 +4,7 @@ import type { NodeRecord } from "./NodeRecord";
 import type { Request } from "./Request";
 
 /**
- * JS → UI thread, one per `@effect/ui` flush (and one empty reply per input event that changed
+ * JS → UI thread, one per `effect/ui` flush (and one empty reply per input event that changed
  * nothing, so a held frame is released at once).
  */
 export type Commit = { seq: number, 

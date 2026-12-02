@@ -750,7 +750,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "counter"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "effect-rune",
  "effect-rune-build",
@@ -760,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "counter-ios"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "counter",
  "effect-rune-ios",
@@ -871,7 +871,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "effect-rune"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "rune",
  "rune-kit",
@@ -882,11 +882,11 @@ dependencies = [
 
 [[package]]
 name = "effect-rune-build"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "effect-rune-ios"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "counter",
  "effect-rune",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "effect-rune-js"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "effect-rune",
  "rquickjs",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "effect-rune-runner"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "effect-rune",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "feed"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "effect-rune",
  "effect-rune-build",
@@ -1154,7 +1154,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "effect-rune",
  "effect-rune-build",
@@ -2694,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "presets"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "effect-rune",
  "effect-rune-build",

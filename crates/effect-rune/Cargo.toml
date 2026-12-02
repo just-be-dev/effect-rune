@@ -1,6 +1,6 @@
 [package]
 name = "effect-rune"
-description = "Render @effect/ui commits as Rune elements: EffectView, Registration, Registry, protocol types."
+description = "Render effect/ui commits as Rune elements: EffectView, Registration, Registry, protocol types."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

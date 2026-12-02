@@ -75,7 +75,7 @@ cargo run -p form --release         # M2: controlled text fields, validation, fo
 cargo run -p feed --release         # M3: host functions, virtualList, Kit list, motion, Live
 ```
 
-Each example has the same shape: `app.ts` is the `@effect/ui` app, `main.ts` calls
+Each example has the same shape: `app.ts` is the `effect/ui` app, `main.ts` calls
 `RuneApp.run`, and `src/lib.rs` is the Rust host (`EffectView` + `EffectRuntime`). Rune's headless tooling works on
 debug builds:
 
@@ -115,7 +115,7 @@ share. `pack.mjs --runner <binary> --platform <name>` packs another platform's b
 `--version` on it only when it can run here.
 
 `scripts/smoke.mjs` is what a user does: in an empty temp folder it `npm install`s the library
-and this machine's platform tarball (plus `effect` and `@effect/ui` from the registry), copies
+and this machine's platform tarball (plus `effect` from the registry), copies
 `examples/todo-ts/{app,main}.ts` in, and runs `npx effect-rune run main.ts -- --script ...
 --realtime --tree ...` headless: three todos added, the second ticked. It checks the element
 tree (`2 items left`, `Clear done (1)`) and the saved `todos.json` (data folders go under

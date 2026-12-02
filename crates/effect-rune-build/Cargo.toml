@@ -1,6 +1,6 @@
 [package]
 name = "effect-rune-build"
-description = "build.rs helper: bundles an @effect/ui entry into OUT_DIR with `effect-rune bundle`."
+description = "build.rs helper: bundles an effect/ui entry into OUT_DIR with `effect-rune bundle`."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

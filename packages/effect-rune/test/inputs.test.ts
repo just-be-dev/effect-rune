@@ -2,8 +2,7 @@
  * Text fields across the thread (docs/DESIGN.md section 4.3), focus and scroll requests, and
  * `defineRuneView`, against a fake transport that plays the Rust side.
  */
-import * as Renderer from "@effect/ui/Renderer"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Renderer, UiSchema } from "effect/ui"
 import * as Schema from "effect/Schema"
 import { describe, expect, test } from "bun:test"
 import {

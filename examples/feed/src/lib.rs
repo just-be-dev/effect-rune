@@ -1,4 +1,4 @@
-//! The M3 demo: `app.ts` (an `@effect/ui` story feed) rendered by Rune, with the stories served
+//! The M3 demo: `app.ts` (an `effect/ui` story feed) rendered by Rune, with the stories served
 //! by host functions in this crate. The TS is bundled by `build.rs` and runs on the `effect-js`
 //! thread; `fetchStories` and `fetchLatest` run on threads of their own, as a network client
 //! would, and their results settle the script's Effects.
@@ -214,7 +214,7 @@ pub fn app() -> App<State> {
         ));
         s
     })
-    // Runs the app's finalizers (its `@effect/ui` scope) before the process ends.
+    // Runs the app's finalizers (its `effect/ui` scope) before the process ends.
     .on_quit(|s, _| {
         if let Some(js) = s.js.take() {
             js.shutdown();

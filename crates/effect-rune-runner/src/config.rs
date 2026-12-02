@@ -18,7 +18,7 @@ pub const USAGE: &str = "\
 usage: effect-rune-runner [options] <bundle.js>... [-- <rune flags>]
        effect-rune-runner --version
 
-Runs an @effect/ui bundle (as `effect-rune bundle` writes it) in a Rune window. Several bundle
+Runs an effect/ui bundle (as `effect-rune bundle` writes it) in a Rune window. Several bundle
 parts evaluate in order in one global scope (a dev build's vendor.js, then app.js).
 
 options:
@@ -57,7 +57,7 @@ pub struct Config {
     pub app_id: String,
     /// A PNG shown as the app's icon while it runs (`rune::set_app_icon`).
     pub icon: Option<PathBuf>,
-    /// Read `reload`/`restart` commands from stdin and mount with `@effect/ui`'s hot hook.
+    /// Read `reload`/`restart` commands from stdin and mount with `effect/ui`'s hot hook.
     pub watch: bool,
     /// Passed to Rune (`App::args`).
     pub rune_args: Vec<String>,

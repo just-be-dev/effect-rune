@@ -4,9 +4,7 @@
  * message; an unknown registration shows Rust's error card in its place; a root defect shows
  * the root's error card.
  */
-import * as Command from "@effect/ui/Command"
-import * as Component from "@effect/ui/Component"
-import * as UiSchema from "@effect/ui/UiSchema"
+import { Command, Component, UiSchema } from "effect/ui"
 import { component, defineRuneView, RuneApp } from "@just-be/effect-rune"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"

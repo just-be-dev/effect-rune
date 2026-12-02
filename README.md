@@ -64,7 +64,7 @@ mise install && bun install
 cargo run -p feed --release      # or: counter, form, presets
 ```
 
-The TS app (`examples/counter/app.ts`) is plain `@effect/ui`, written with the
+The TS app (`examples/counter/app.ts`) is plain `effect/ui`, written with the
 `@just-be/effect-rune` vocabulary (`h.col`, `h.text`, `h.kit.button`, ...). It runs in QuickJS on
 its own thread; Rune draws it natively.
 
@@ -96,7 +96,7 @@ open examples/counter-ios/ios/Counter.xcodeproj    # choose a simulator, Run
 ```
 
 The app is Swift only for the view (`EffectRuneView`, a `CAMetalLayer`-backed `UIView`); the
-`@effect/ui` app and its JS bundle are compiled into the Rust static library. CONTRIBUTING.md has
+`effect/ui` app and its JS bundle are compiled into the Rust static library. CONTRIBUTING.md has
 the command-line build, the UI test and the details.
 
 <img src="docs/screenshots/m6-counter-ios-after.png" alt="The counter on the iOS simulator after two taps on +1" width="300">

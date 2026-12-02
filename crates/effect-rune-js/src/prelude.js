@@ -185,10 +185,10 @@
   // Hot reload (docs/DESIGN.md section 6). A dev bundle's modules register their exports as they
   // evaluate (`effect-rune run --watch` adds the call). A reload evaluates the new app part
   // between `begin` and `finish`; `finish` swaps every exported component through
-  // @effect/ui's hook, which keeps the mounted Models, and says whether that worked.
+  // effect/ui's hook, which keeps the mounted Models, and says whether that worked.
   var hotModules = new Map(), hotNext = null
   function isComponent(v) {
-    return typeof v === "function" && "~@effect/ui/Component" in v
+    return typeof v === "function" && "~effect/ui/Component" in v
   }
   var hot = {
     register: function (id, ns) { (hotNext || hotModules).set(id, ns) },
@@ -198,7 +198,7 @@
     finish: function () {
       var next = hotNext
       hotNext = null
-      var swap = g[Symbol.for("@effect/ui/hot/swap")]
+      var swap = g[Symbol.for("effect/ui/hot/swap")]
       if (next === null || typeof swap !== "function") return false
       var first = {}, after = {}, names = []
       next.forEach(function (ns, id) {

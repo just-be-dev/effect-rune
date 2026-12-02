@@ -1,4 +1,4 @@
-//! The M2 demo: `app.ts` (an `@effect/ui` sign-up form) rendered by Rune. The TS is bundled by
+//! The M2 demo: `app.ts` (an `effect/ui` sign-up form) rendered by Rune. The TS is bundled by
 //! `build.rs` and compiled into the binary; it runs on the `effect-js` thread.
 
 use effect_rune::{EffectView, Registry};
@@ -47,7 +47,7 @@ pub fn app() -> App<State> {
         s.js = Some(EffectRuntime::spawn(script(), handle, |s| &mut s.fx));
         s
     })
-    // Runs the app's finalizers (its `@effect/ui` scope) before the process ends.
+    // Runs the app's finalizers (its `effect/ui` scope) before the process ends.
     .on_quit(|s, _| {
         if let Some(js) = s.js.take() {
             js.shutdown();

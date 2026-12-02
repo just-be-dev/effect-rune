@@ -4,7 +4,7 @@
 // A production bundle is one part. A dev bundle is two: `vendor.js` (every package the app
 // imports, evaluated once) and `app.js` (the app's own modules), so a hot reload evaluates only
 // `app.js` again. The app part reads packages from `globalThis.__runeVendor`, which keeps
-// `@effect/ui` and `@just-be/effect-rune` one instance across reloads (hot swap needs the same
+// `effect` (with `effect/ui`) and `@just-be/effect-rune` one instance across reloads (hot swap needs the same
 // element vocabulary), and each of its modules registers its exports with `__rune.hot`.
 import * as esbuild from "esbuild"
 import * as fs from "node:fs"
@@ -25,7 +25,7 @@ const common = (/** @type {boolean} */ dev) => /** @type {const} */ ({
   format: "iife",
   target: "es2022",
   platform: "browser",
-  // `@effect/ui`'s `#hot` import picks its hot reload runtime unless `production`.
+  // `effect/ui`'s `#ui/hot` import picks its hot reload runtime unless `production`.
   conditions: dev ? ["development"] : ["production"],
   define: { "process.env.NODE_ENV": JSON.stringify(dev ? "development" : "production") },
   sourcesContent: false,
