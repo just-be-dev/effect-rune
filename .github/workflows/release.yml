@@ -191,6 +191,9 @@ jobs:
             just-be-effect-rune-[0-9]*.tgz; do
             npm publish --access public "$t"
           done
+      # The registry lags the publish: in the first release (run
+      # 46934787212) dist-tags took minutes to show 0.1.0 and the
+      # tarballs ~15 minutes to download. So poll for up to 15 minutes.
       - name: check that latest is this version
         run: |
           cd tarballs
@@ -198,11 +201,12 @@ jobs:
             pkg=$(tar -xzOf "$t" package/package.json)
             name=$(node -p "JSON.parse(process.argv[1]).name" "$pkg")
             want=$(node -p "JSON.parse(process.argv[1]).version" "$pkg")
-            # The registry can lag a few seconds behind the publish.
-            for _ in 1 2 3 4 5 6; do
-              latest=$(npm view "$name" dist-tags.latest 2>/dev/null || true)
+            latest=
+            for _ in $(seq 30); do
+              latest=$(npm dist-tag ls "$name" 2>/dev/null \
+                | sed -n 's/^latest: //p' || true)
               [ "$latest" = "$want" ] && break
-              sleep 10
+              sleep 30
             done
             echo "$name: latest=$latest (want $want)"
             [ "$latest" = "$want" ]

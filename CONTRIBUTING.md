@@ -160,8 +160,13 @@ npm may ask for a 2FA code or browser confirmation along the way.
 
 The placeholder is briefly `latest`: the registry gives a new package's first version
 `latest` whatever `--tag` says, and `latest` cannot be removed. The release publishes without
-`--tag`, so `latest` moves to 0.1.0, and the job's last step fails unless `npm view <name>
-dist-tags.latest` is the version it just published. `bootstrap` stays on 0.0.0, which is
+`--tag`, so `latest` moves to 0.1.0, and the job's last step fails unless `npm dist-tag ls <name>`
+shows `latest` at the version it just published within 15 minutes. The registry lags: after the
+first release, dist-tags took minutes to update and the new tarballs 404'd for about 15
+minutes, so `npm install` right after a release can silently skip a platform package (an
+optional dependency) and `effect-rune` then reports no runner. Wait and retry. npm also created
+a `0.0.0-stage` version per name ("Temporary package placeholder for staged publishing") when
+the bootstrap created the package; it is harmless. `bootstrap` stays on 0.0.0, which is
 harmless; `npm deprecate '<name>@0.0.0' "placeholder, use 0.1.0+"` hides it from installs that
 ask for a range including it.
 
