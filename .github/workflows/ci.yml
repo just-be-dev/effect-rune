@@ -120,12 +120,50 @@ jobs:
           node scripts/smoke.mjs --tarballs dist/npm \
             --snap "smoke-${{ matrix.platform }}.png"
 
+      # The package smoke test (scripts/package-smoke.mjs): `effect-rune
+      # package` todo-ts into this platform's format (an ad hoc signed
+      # .app, an MSI, an AppImage), install it as a user would (unzip,
+      # msiexec, chmod), and run the installed app under the same script;
+      # on Windows uninstall it and check nothing is left. The debug runner
+      # again, for Rune's --script and --tree.
+      - name: WiX Toolset (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --global wix --version 6.0.2
+          echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: appimagetool (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          echo "APPIMAGETOOL=$RUNNER_TEMP/appimagetool" >> "$GITHUB_ENV"
+      - name: package smoke test
+        env:
+          # No FUSE on the runners: AppImages extract themselves instead.
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          exe=""; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          node scripts/package-smoke.mjs \
+            --runner "target/debug/effect-rune-runner$exe" \
+            --out dist/package --snap "package-${{ matrix.platform }}.png"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-${{ matrix.platform }}
-          path: smoke-*.png
+          path: |
+            smoke-*.png
+            package-*.png
           if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: todo-ts-${{ matrix.platform }}
+          path: |
+            dist/package/*.zip
+            dist/package/*.msi
+            dist/package/*.AppImage
+          if-no-files-found: error
 
   # The iOS shell (crates/effect-rune-ios) and the counter app
   # (examples/counter-ios): clippy for the simulator target, the Xcode

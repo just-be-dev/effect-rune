@@ -6,7 +6,9 @@
 // `--script` that adds three todos and ticks one, and checks the element tree and the saved file.
 // On Windows it uninstalls the MSI afterwards and checks the files went.
 //
-// usage: node scripts/package-smoke.mjs --runner <binary> [--snap out.png] [--keep]
+// usage: node scripts/package-smoke.mjs --runner <binary> [--out dir] [--snap out.png] [--keep]
+//
+// --out keeps the package there (CI uploads it); by default it goes in the temp folder.
 //
 // The runner must have Rune's tooling (`--script`, `--tree`): a debug build, or a release build
 // with `--features tooling`. Data folders go under the temp folder (RUNE_DIRS_ROOT).
@@ -29,11 +31,14 @@ const argv = process.argv.slice(2)
 let runner
 /** @type {string | undefined} */
 let snap
+/** @type {string | undefined} */
+let outDir
 let keep = false
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]
   if (a === "--runner") runner = path.resolve(argv[++i] ?? "")
   else if (a === "--snap") snap = path.resolve(argv[++i] ?? "")
+  else if (a === "--out") outDir = path.resolve(argv[++i] ?? "")
   else if (a === "--keep") keep = true
   else throw new Error(`unknown argument ${a}`)
 }
@@ -73,7 +78,7 @@ const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "effect-rune-p
 /** @type {(() => void) | undefined} */
 let uninstall
 try {
-  const dist = path.join(dir, "dist")
+  const dist = outDir ?? path.join(dir, "dist")
   const out = sh(process.execPath, [
     path.join(root, "packages", "effect-rune", "cli", "main.js"),
     "package",
