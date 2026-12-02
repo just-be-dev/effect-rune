@@ -100,6 +100,8 @@ try {
       version,
       description: `The prebuilt effect-rune runner for ${r.platform}.`,
       license: libJson.license,
+      // npm provenance and trusted publishing match this against the publishing repository.
+      repository: libJson.repository,
       os: [p.os],
       cpu: [p.cpu],
       ...(p.libc === undefined ? {} : { libc: [p.libc] }),

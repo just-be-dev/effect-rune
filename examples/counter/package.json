@@ -2,6 +2,10 @@
   "name": "@effect-rune-examples/counter",
   "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/just-be-dev/effect-rune.git"
+  },
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit -p .",

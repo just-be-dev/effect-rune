@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Render Effect UI components natively with Rune.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/just-be-dev/effect-rune.git"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts",

@@ -884,8 +884,10 @@ What differs, and what was settled along the way:
   `@just-be/effect-rune-<os>-<cpu>` (the binary in `bin/`) into `dist/npm/`; it never
   publishes. `.github/workflows/release.yml` (manual `workflow_dispatch`) builds the runner on
   `macos-15` (arm64) and `macos-15-intel` (x64), packs, uploads the tarballs as artifacts, and
-  publishes only with `publish: true`, the `npm` environment's approval and an `NPM_TOKEN`
-  secret. Nothing is published yet. Workspace and npm versions are `0.1.0`; release builds use
+  publishes only with `publish: true` and the `npm` environment's approval, by npm trusted
+  publishing (OIDC, no token; set up once by `scripts/npm-bootstrap.sh`, which publishes a
+  `0.0.0` placeholder per name because npm trusts only existing packages). Nothing real is
+  published yet. Workspace and npm versions are `0.1.0`; release builds use
   thin LTO and strip. **Size**: the arm64 runner is 34 MB (16 MB as a tarball), larger than the
   20–30 MB guess, mostly Rune (wgpu, text shaping, Kit) plus QuickJS; no themes to split out.
 - **Tests added in M4**: runner `config` and `services` unit tests (argv parsing, files,

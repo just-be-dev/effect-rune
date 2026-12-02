@@ -123,10 +123,47 @@ tree (`2 items left`, `Clear done (1)`) and the saved `todos.json` (data folders
 runner on `macos-15` (darwin-arm64), `macos-15-intel` (darwin-x64), `ubuntu-22.04`
 (linux-x64-gnu), `ubuntu-22.04-arm` (linux-arm64-gnu) and `windows-2025` (win32-x64-msvc),
 runs the smoke test on each, then packs all six tarballs and uploads them as an artifact.
-Ubuntu 22.04 sets the Linux runners' glibc floor at 2.35. Publishing to npm happens only when run with `publish` checked, and needs
-an `npm` environment (add required reviewers to gate it) holding an `NPM_TOKEN` secret with
-publish rights on the `@just-be` scope. Bump the version in `Cargo.toml` and
+Ubuntu 22.04 sets the Linux runners' glibc floor at 2.35. Publishing to npm happens only when
+run with `publish` checked, in the `npm` environment (add required reviewers to gate it). Bump
+the version in `Cargo.toml` and
 `packages/effect-rune/package.json` together; `pack.mjs` refuses a runner whose version differs.
+
+#### npm trusted publishing (no token)
+
+The `publish` job uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers):
+the job's GitHub OIDC token (`permissions: id-token: write`) is traded for a short-lived
+publish token, and npm adds provenance on its own. There is no `NPM_TOKEN` secret; delete one
+if it is still set. The job needs Node 22.14+ and npm 11.5.1+ (it runs `npm install -g
+npm@latest`), and every published `package.json` needs `repository.url` set to
+`git+https://github.com/just-be-dev/effect-rune.git` (the library's has it; `pack.mjs` copies it
+into the platform packages), or provenance and the trust check fail.
+
+npm can only trust a workflow for a package that already exists, so the six names
+(`@just-be/effect-rune` and `@just-be/effect-rune-<platform>` for each platform in
+`cli/platform.js`) need a one-time setup, from your machine:
+
+```sh
+npm install -g npm@latest        # `npm trust` needs npm 11.15.0+
+npm login                        # an account with 2FA and publish rights on @just-be
+scripts/npm-bootstrap.sh --dry-run   # what it would do; changes nothing
+scripts/npm-bootstrap.sh
+```
+
+For each name not on the registry it publishes a placeholder `0.0.0` (a README saying
+"placeholder, see 0.1.0+", MIT, the repository URL) with `--access public --tag bootstrap`.
+Then for each name it runs `npm trust github <name> --file release.yml --repo
+just-be-dev/effect-rune --env npm --allow-publish -y`, 2 seconds apart (npm's rate limit). It
+is safe to run again: existing names are not republished, and names that already trust
+`release.yml` are skipped. A name trusting some other publisher stops the script, since npm
+allows one per package (`npm trust list <name>`, then `npm trust revoke <name> --id <id>`).
+npm may ask for a 2FA code or browser confirmation along the way.
+
+The placeholder is briefly `latest`: the registry gives a new package's first version
+`latest` whatever `--tag` says, and `latest` cannot be removed. The release publishes without
+`--tag`, so `latest` moves to 0.1.0, and the job's last step fails unless `npm view <name>
+dist-tags.latest` is the version it just published. `bootstrap` stays on 0.0.0, which is
+harmless; `npm deprecate '<name>@0.0.0' "placeholder, use 0.1.0+"` hides it from installs that
+ask for a range including it.
 
 A custom runner crate from `effect-rune init --rust` depends on this repo by git URL, so it
 builds only once the runner is pushed; to try it before then, point its two dependencies at

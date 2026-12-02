@@ -7,16 +7,17 @@
 # in an empty folder and runs todo-ts headless (scripts/smoke.mjs).
 #
 # Runs by hand only. It always uploads the tarballs as an artifact; it
-# publishes them to npm only when started with `publish: true`, which
-# needs the NPM_TOKEN repository secret (an npm automation token for the
-# @just-be scope) and the `npm` environment's approval.
+# publishes them to npm only when started with `publish: true`, after
+# the `npm` environment's approval. Publishing uses npm trusted
+# publishing (OIDC): no token; each package trusts this workflow and
+# environment (scripts/npm-bootstrap.sh sets that up once).
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the tarballs to npm (needs the NPM_TOKEN secret)
+        description: Publish the tarballs to npm (OIDC trusted publishing)
         type: boolean
         default: false
 
@@ -160,24 +161,49 @@ jobs:
     needs: pack
     runs-on: ubuntu-latest
     environment: npm
+    # OIDC trusted publishing: npm exchanges the job's id-token for a
+    # short-lived publish token and adds provenance by itself.
+    permissions:
+      id-token: write
+      contents: read
     steps:
+      # Trusted publishing needs Node 22.14+ and npm 11.5.1+.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      - name: npm 11.5.1 or later
+        run: |
+          npm install -g npm@latest
+          npm --version
       - uses: actions/download-artifact@v4
         with:
           name: npm-tarballs
           path: tarballs
+      # Without --tag, so `latest` moves to this version (and off the
+      # 0.0.0 placeholder that scripts/npm-bootstrap.sh published).
       - name: publish (platform packages first)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          test -n "$NODE_AUTH_TOKEN" || { echo "NPM_TOKEN is not set"; exit 1; }
           cd tarballs
           for t in just-be-effect-rune-darwin-*.tgz \
             just-be-effect-rune-linux-*.tgz \
             just-be-effect-rune-win32-*.tgz \
             just-be-effect-rune-[0-9]*.tgz; do
             npm publish --access public "$t"
+          done
+      - name: check that latest is this version
+        run: |
+          cd tarballs
+          for t in *.tgz; do
+            pkg=$(tar -xzOf "$t" package/package.json)
+            name=$(node -p "JSON.parse(process.argv[1]).name" "$pkg")
+            want=$(node -p "JSON.parse(process.argv[1]).version" "$pkg")
+            # The registry can lag a few seconds behind the publish.
+            for _ in 1 2 3 4 5 6; do
+              latest=$(npm view "$name" dist-tags.latest 2>/dev/null || true)
+              [ "$latest" = "$want" ] && break
+              sleep 10
+            done
+            echo "$name: latest=$latest (want $want)"
+            [ "$latest" = "$want" ]
           done

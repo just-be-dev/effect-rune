@@ -2,6 +2,10 @@
   "name": "effect-rune-workspace",
   "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/just-be-dev/effect-rune.git"
+  },
   "type": "module",
   "packageManager": "bun@1.3.14",
   "workspaces": ["packages/*", "examples/*"],
