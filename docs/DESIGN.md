@@ -1062,6 +1062,81 @@ and taps go through UIKit into Rune and the `effect-js` thread. Not run on a phy
   and text input (the counter has none; Rune's text fields on iOS need the soft keyboard
   bridged by the view, which `EffectRuneView` does not do yet).
 
+### M7 as built (changes to the plan above)
+
+`effect-rune package main.ts` turns `examples/todo-ts` into an ad hoc signed `.app` (zipped) on
+macOS, a per-user MSI on Windows and an AppImage on Linux. CI builds each one, installs it as a
+user would and drives it headless, then a second job does the same on a fresh VM from the
+downloaded package alone (no Rust, Bun or repo dependencies). Notarization and Windows code
+signing are implemented but have not run: they need the user's credentials (CONTRIBUTING.md,
+"Packaging apps").
+
+- **One `app` folder in every format.** The package holds the runner binary (renamed to the
+  app's slug, e.g. `todos`) and an `app` folder: `app.json` (the runner's arguments, as
+  `effect-rune run` would pass them: `--title=Todos --size=520x640 ... app.js`), the production
+  bundle and its source map, and `icon.png`. The runner looks for `app.json` relative to its own
+  path before parsing the command line (`config::packaged_dir`): `../Resources/app` in a
+  `.app`, `app` next to the exe (MSI), `../share/<exe name>/app` (AppImage, whose binary is
+  `usr/bin/<slug>`). Arguments from the command line are appended, so the smoke test can add
+  `--script`/`--tree`. macOS's `-psn_*` launch argument is dropped. This keeps one binary for
+  `run` and packaged apps; nothing is embedded in the executable, so code signatures cover the
+  bundle as plain resource files.
+- **Metadata** from `package.json`: `effectRune.title` (or `name`) for the display name,
+  `appId` (reverse-DNS, checked; default `dev.effect-rune.<slug>`), `icon`, `publisher`
+  (default: `author`), `category` (macOS `LSApplicationCategoryType`), `linuxCategories`,
+  `copyright`; `version` cut to `major.minor.patch` (MSI's limit). The `.app`'s
+  `CFBundleIdentifier`, the MSI's shortcut AppUserModelID and the desktop entry's name and
+  `StartupWMClass` are all the app id, which is also what `rune-notify` registers.
+- **Icons without image tools** (`cli/icon.js`, on `node:zlib`): a PNG decoder (8-bit
+  RGB, RGBA or grey, not interlaced) and encoder, an area-averaging premultiplied resize,
+  `.icns` (PNG entries 16 to 1024 px, read by `iconutil`), `.ico` (PNG entries 16 to 256 px)
+  and a 256 px PNG for Linux. An app without an icon gets a drawn default. The runner also takes
+  `--icon <png>` (`rune::set_app_icon`) for the window and taskbar on Windows and Linux; the
+  `.app` uses its `AppIcon.icns` instead.
+- **macOS**: `Contents/{MacOS/<slug>, Resources/{AppIcon.icns, app/}, Info.plist}`,
+  `NSHighResolutionCapable`, `LSMinimumSystemVersion` 11.0. Signed ad hoc by default, or with
+  `--sign`/`APPLE_SIGN_IDENTITY` (hardened runtime and secure timestamp; QuickJS has no JIT,
+  so no entitlements). `--notarize` zips with `ditto`, runs `notarytool submit --wait` with a
+  keychain profile, an App Store Connect API key or an Apple ID, then staples and validates.
+  The smoke test checks `codesign --verify --strict` and the bundle id after `ditto -x`.
+- **Windows**: WiX v4-schema source built with WiX 6.0.2 (`dotnet tool install --global wix`).
+  WiX 7 is refused rather than passing `-acceptEula` for the user: 7 and later need the OSMF
+  EULA accepted, 4 to 6 do not. Per-user (`Scope="perUser"`, no UAC prompt), into
+  `%LOCALAPPDATA%\Programs\<Name>`, with a Start menu shortcut carrying the AppUserModelID,
+  an Apps & features entry with the icon, and an UpgradeCode derived from the app id so a new
+  version replaces the old. `signtool` signs the exe and the MSI when
+  `WINDOWS_CERTIFICATE_PATH` is set. The smoke test installs with `msiexec /qn`, checks the
+  shortcut, runs the installed exe, uninstalls, and checks the folder and shortcut are gone.
+- **Linux**: an AppDir (`AppRun` symlink, `usr/bin/<slug>`, `usr/share/<slug>/app`, the desktop
+  entry and 256 px icon at the root and under `usr/share`), packed by `appimagetool`
+  (continuous build; it needs the `file` command, which the Docker image lacked). Without FUSE
+  (CI, containers) `APPIMAGE_EXTRACT_AND_RUN=1`. The AppImage carries only the runner; Vulkan,
+  `libxkbcommon` and X11/Wayland come from the system, as for `effect-rune run` (glibc 2.35+
+  when built on Ubuntu 22.04 as releases are; CI's packages come from 24.04).
+- **Notifications** (`RuneNotify`, deferred from M4): `available`, `permission`,
+  `requestPermission`, `post({ id, title, body, sound, info, actions })`, `remove(...ids)`
+  and a `clicks` stream (`{ id, action, info }`), over `rune-notify` at our Rune rev. The
+  runner calls `rune_notify::register` at startup with the app id, name and icon (on Windows
+  this writes the AppUserModelID's registry entry, so the first post needs no setup) and
+  starts collecting clicks at once, so a click that launched the app is not lost. todo-ts
+  posts "All done" when the last open todo is ticked. On macOS, an ad hoc app run from a build
+  or temp folder is refused without a prompt ("Notifications are not allowed for this
+  application"); a probe app copied to `~/Applications` got the system prompt. So notifications
+  are checked by unit tests and by the permission answer, not by seeing a banner in CI.
+- **Measured** (todo-ts, release runner without tooling, arm64 Mac): `.app` 31 MB, zip
+  14.4 MB (runner 32 MB, bundle 197 KB + 386 KB map). CI packages hold the debug runner with
+  Rune's tooling, so they are larger: zip 18.6 MB (53.5 MB installed), AppImage 24.1 MB
+  (x86_64), MSI WINDOWS_MSI_SIZE. The arm64 Linux AppImage (Docker on a Mac) was 17.5 MB.
+- **CI**: the `check` matrix gained "package smoke test" (WiX on Windows, appimagetool on
+  Linux), uploading each package as `todo-ts-<platform>`; `installed-<platform>` jobs then run
+  `scripts/package-smoke.mjs --package <file>` on a fresh `macos-15`, `ubuntu-24.04` (only
+  `libvulkan1 mesa-vulkan-drivers libxkbcommon0` added) and `windows-2025`. Run CI_RUN passed
+  on all of them.
+- **Not done**: a notarized build and a signed MSI (no credentials), universal or x64 macOS
+  builds (the package is the build machine's arch), MSI for arm64, auto-update, file
+  associations and URL schemes (`rune-notify`'s activation scheme is not wired), Flatpak or
+  `.deb`, DMG.
+
 ### Risks
 
 1. **`@effect/ui` is pre-release and moving.** It ships only as `pkg.pr.new` builds; the one we
@@ -1103,7 +1178,7 @@ Rune's builder changes ourselves.
 - **First Kit controls**: button, text field, toggle, slider, list (4.2).
 - **First standard services**: HTTP, preferences, files, shell (clipboard, open URL,
   notifications) (6.2).
-- **App packaging**: after the desktop platforms, as M7 (6.3).
+- **App packaging**: `effect-rune package`, one format per platform, built on that platform (6.3, M7).
 - **`spikes/`**: stays in the repo as the record of the runtime checks.
 
 No open questions remain for this draft.

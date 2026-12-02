@@ -108,6 +108,8 @@ describe("formats", () => {
     expect(source).toContain('<ShortcutProperty Key="System.AppUserModel.ID" Value="dev.effect-rune.todo" />')
     expect(source).toContain('<File Source="app\\app.json" />')
     expect(source).toContain('Name="Todos &amp; Co"')
+    expect(source).toContain(`Guid="${stableGuid("dev.effect-rune.todo:app")}"`)
+    expect(source).not.toContain('Guid="*"')
     expect(stableGuid("a")).toBe(stableGuid("a"))
     expect(stableGuid("a")).not.toBe(stableGuid("b"))
     expect(stableGuid("a")).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-5[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/)

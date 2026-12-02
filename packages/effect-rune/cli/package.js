@@ -335,19 +335,20 @@ export const wxs = (meta, appFiles) => {
     <StandardDirectory Id="ProgramMenuFolder" />
 
     <Feature Id="Main">
-      <!-- Per-user components keep a registry value as their key path (ICE38). -->
-      <Component Directory="INSTALLFOLDER">
+      <!-- Per-user components keep a registry value as their key path (ICE38), so WiX cannot
+           derive their GUIDs; these come from the app id, the same in every build. -->
+      <Component Directory="INSTALLFOLDER" Guid="${stableGuid(`${meta.id}:exe`)}">
         <File Id="MainExe" Source="${e(meta.slug)}.exe" />
         <RegistryValue Root="HKCU" Key="${key}" Name="exe" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
         <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
       </Component>
-      <Component Directory="AppDir">
+      <Component Directory="AppDir" Guid="${stableGuid(`${meta.id}:app`)}">
 ${files}
         <RegistryValue Root="HKCU" Key="${key}" Name="app" Type="integer" Value="1" KeyPath="yes" />
         <RemoveFolder Id="RemoveAppDir" Directory="AppDir" On="uninstall" />
       </Component>
-      <Component Directory="ProgramMenuFolder">
+      <Component Directory="ProgramMenuFolder" Guid="${stableGuid(`${meta.id}:shortcut`)}">
         <Shortcut Id="StartMenuShortcut" Name="${e(meta.name)}" Target="[INSTALLFOLDER]${e(meta.slug)}.exe"
                   WorkingDirectory="INSTALLFOLDER" Icon="AppIcon.ico"${meta.description === undefined ? "" : ` Description="${e(meta.description)}"`}>
           <ShortcutProperty Key="System.AppUserModel.ID" Value="${e(meta.id)}" />
