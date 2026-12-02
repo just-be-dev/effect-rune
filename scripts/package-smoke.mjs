@@ -96,6 +96,42 @@ const build = (dist, runner) => {
   return file
 }
 
+/**
+ * The DLLs a PE32+ executable imports (its import directory), lower case.
+ * @param {string} file
+ */
+const peImports = file => {
+  const b = fs.readFileSync(file)
+  const pe = b.readUInt32LE(0x3c)
+  if (b.readUInt32LE(pe) !== 0x4550) throw new Error(`${file} is not a PE file`)
+  const sections = b.readUInt16LE(pe + 6)
+  const optSize = b.readUInt16LE(pe + 20)
+  const opt = pe + 24
+  if (b.readUInt16LE(opt) !== 0x20b) throw new Error(`${file} is not PE32+`)
+  const table = opt + optSize
+  /** File offset of a relative virtual address. */
+  const at = (/** @type {number} */ rva) => {
+    for (let i = 0; i < sections; i++) {
+      const s = table + i * 40
+      const va = b.readUInt32LE(s + 12)
+      const size = Math.max(b.readUInt32LE(s + 8), b.readUInt32LE(s + 16))
+      if (rva >= va && rva < va + size) return rva - va + b.readUInt32LE(s + 20)
+    }
+    throw new Error(`RVA ${rva} is in no section of ${file}`)
+  }
+  const importRva = b.readUInt32LE(opt + 112 + 8)
+  /** @type {string[]} */
+  const dlls = []
+  if (importRva === 0) return dlls
+  for (let d = at(importRva); ; d += 20) {
+    const nameRva = b.readUInt32LE(d + 12)
+    if (nameRva === 0) break
+    const n = at(nameRva)
+    dlls.push(b.toString("latin1", n, b.indexOf(0, n)).toLowerCase())
+  }
+  return dlls
+}
+
 /** Total size of a folder. */
 const duMb = (/** @type {string} */ dir) => {
   let n = 0
@@ -137,6 +173,12 @@ try {
     }
     if (!fs.existsSync(shortcut)) throw new Error(`the install made no Start menu shortcut at ${shortcut}`)
     exe = path.join(folder, `${slug}.exe`)
+    // Hosted runners have the Visual C++ Redistributable; a clean machine may not. The runner
+    // links the CRT statically (.cargo/config.toml), so it must not import it.
+    const imports = peImports(exe)
+    const crt = imports.filter(d => /^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)/.test(d))
+    if (crt.length > 0) throw new Error(`${exe} imports the C runtime (${crt.join(", ")}); link it statically`)
+    process.stderr.write(`package-smoke: ${slug}.exe imports ${imports.join(", ")}\n`)
     installed = `${folder} (${duMb(folder)})`
   } else {
     fs.chmodSync(file, 0o755)

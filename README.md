@@ -100,3 +100,7 @@ The app is Swift only for the view (`EffectRuneView`, a `CAMetalLayer`-backed `U
 the command-line build, the UI test and the details.
 
 <img src="docs/screenshots/m6-counter-ios-after.png" alt="The counter on the iOS simulator after two taps on +1" width="300">
+
+## License
+
+[MIT](LICENSE) © 2026 Justin Bennett

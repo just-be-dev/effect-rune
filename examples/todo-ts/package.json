@@ -1,6 +1,7 @@
 {
   "name": "@effect-rune-examples/todo-ts",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "start": "effect-rune run main.ts",

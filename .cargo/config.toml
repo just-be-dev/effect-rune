@@ -2,3 +2,12 @@
 # `cargo test` writes the TypeScript protocol types (ts-rs) into the npm package.
 TS_RS_EXPORT_DIR = { value = "packages/effect-rune/src/protocol", relative = true }
 TS_RS_LARGE_INT = "number"
+
+# Link the C runtime statically on Windows, so the runner (and apps packaged from it) start on a
+# clean machine without the Visual C++ Redistributable (VCRUNTIME140.dll). The cc-built C code
+# (QuickJS) follows the target feature and compiles with /MT.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

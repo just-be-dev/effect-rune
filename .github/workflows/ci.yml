@@ -215,10 +215,17 @@ jobs:
       - name: install and run the package
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
+        # Globs, not `ls`: under `bash -e -o pipefail` an `ls` of the two
+        # formats that are not there fails the step.
         run: |
-          file=$(ls package/*.zip package/*.msi package/*.AppImage \
-            2>/dev/null | head -1)
-          node scripts/package-smoke.mjs --package "$file" \
+          shopt -s nullglob
+          files=(package/*.zip package/*.msi package/*.AppImage)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "want one package in package/, found ${#files[@]}:"
+            ls -la package
+            exit 1
+          fi
+          node scripts/package-smoke.mjs --package "${files[0]}" \
             --snap "installed-${{ matrix.platform }}.png"
       - uses: actions/upload-artifact@v4
         if: always()

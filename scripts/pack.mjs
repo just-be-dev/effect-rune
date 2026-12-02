@@ -85,6 +85,7 @@ try {
     const bin = path.join(dir, "bin", `effect-rune-runner${p.exe}`)
     fs.copyFileSync(r.binary, bin)
     fs.chmodSync(bin, 0o755)
+    copy(path.join(root, "LICENSE"), path.join(dir, "LICENSE"))
     // Runs here: this machine's platform, or the other macOS architecture (Rosetta).
     if (p.name === hostPlatform() || (p.os === "darwin" && process.platform === "darwin")) {
       const v = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim()
@@ -102,7 +103,7 @@ try {
       os: [p.os],
       cpu: [p.cpu],
       ...(p.libc === undefined ? {} : { libc: [p.libc] }),
-      files: ["bin"],
+      files: ["bin", "LICENSE"],
       preferUnplugged: true
     }, null, 2)}\n`)
     made.push(pack(dir))
@@ -113,10 +114,11 @@ try {
   for (const f of ["src", "cli"]) copy(path.join(lib, f), path.join(dir, f))
   const readme = path.join(lib, "README.md")
   copy(fs.existsSync(readme) ? readme : path.join(root, "README.md"), path.join(dir, "README.md"))
+  copy(path.join(root, "LICENSE"), path.join(dir, "LICENSE"))
   const { devDependencies: _dev, scripts: _scripts, ...rest } = libJson
   fs.writeFileSync(path.join(dir, "package.json"), `${JSON.stringify({
     ...rest,
-    files: ["src", "cli", "README.md"],
+    files: ["src", "cli", "README.md", "LICENSE"],
     optionalDependencies: Object.fromEntries(PLATFORMS.map(p => [`@just-be/effect-rune-${p.name}`, version]))
   }, null, 2)}\n`)
   made.push(pack(dir))
