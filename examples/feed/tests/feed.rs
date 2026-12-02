@@ -32,7 +32,9 @@ fn title(id: u64) -> String {
 
 #[test]
 fn the_first_page_comes_from_the_host_function() {
-    let backend = Backend::new(Duration::from_millis(200));
+    // Long enough that a loaded machine (a parallel `cargo test --workspace`) still sees the
+    // loading state before the page lands; 200 ms was not.
+    let backend = Backend::new(Duration::from_millis(1000));
     let mut h = start_with(&backend);
     h.until("the loading state", |h| h.text_of("count") == "Loading…");
     // The host call runs on its own thread: the JS thread keeps committing meanwhile.
