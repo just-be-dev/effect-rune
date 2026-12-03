@@ -2,7 +2,8 @@
  * The M3 feed demo: stories fetched from the app's Rust through async host functions
  * (`fetchStories`, `fetchLatest`), shown in a `virtualList` whose rows slide in, fade out and
  * spring into place; a Kit list of topics with a search field; a loading dot whose opacity is a
- * `Live` value driven from a Stream (no commits); and live polling that prepends new stories.
+ * `Live` value driven from a Stream (no commits); and a live feed that prepends new stories as the
+ * Rust side publishes them (`latestStories`, a host stream: no polling).
  */
 import { Command, Subscription, UiSchema } from "effect/ui"
 import { component, RuneHostFn, RuneLive } from "@just-be/effect-rune"
@@ -26,10 +27,17 @@ const Query = Schema.Struct({ topic: Schema.NullOr(Schema.String), page: Schema.
 /** A page of stories (20), newest first; `topic: null` for all. Rust: `feed::host`. */
 export const fetchStories = RuneHostFn.make("fetchStories", { args: Query, success: Schema.Array(Story) })
 
-/** The next story after `after`, as a poll would find it. */
-export const fetchLatest = RuneHostFn.make("fetchLatest", {
+/** Why the live feed stopped. */
+export const FeedError = Schema.TaggedStruct("Offline", { message: Schema.String })
+
+/**
+ * New stories after `after` as Rust publishes them: a host stream (`add_stream_blocking`). The
+ * subscription that reads it closes it when Live is switched off, which stops the Rust side.
+ */
+export const latestStories = RuneHostFn.stream("latestStories", {
   args: Schema.Struct({ after: Schema.Number, topic: Schema.NullOr(Schema.String) }),
-  success: Story
+  item: Story,
+  error: FeedError
 })
 
 export const Message = UiSchema.TaggedEnum({
@@ -42,7 +50,6 @@ export const Message = UiSchema.TaggedEnum({
   Dismissed: { id: Schema.Number },
   Voted: { id: Schema.Number },
   ToggledLive: { on: Schema.Boolean },
-  Polled: {},
   Arrived: { topic: Schema.Number, story: Story }
 })
 
@@ -58,15 +65,12 @@ export const Load = Command.make(
     )
 )
 
-export const Latest = Command.make(
-  "feed/Latest",
-  { args: { topic: Schema.Number, after: Schema.Number } },
-  ({ after, topic }) =>
-    fetchLatest({ after, topic: topicArg(topic) }).pipe(
-      Effect.map(story => Message.Arrived({ topic, story })),
-      Effect.catch(e => Effect.succeed(Message.Failed({ message: e.message })))
-    )
-)
+/** The live feed for `topic`: each story as a message, and a failure as `Failed`. */
+const live = (topic: number, after: number) =>
+  latestStories({ after, topic: topicArg(topic) }).pipe(
+    Stream.map(story => Message.Arrived({ topic, story })),
+    Stream.catch(e => Stream.succeed(Message.Failed({ message: e.message })))
+  )
 
 const Model = Schema.Struct({
   stories: Schema.Array(Story),
@@ -125,7 +129,6 @@ export const Feed = component({
       stories: model.stories.map(s => (s.id === id ? { ...s, score: s.score + 1 } : s))
     }),
     ToggledLive: ({ model }, { on }) => ({ ...model, live: on }),
-    Polled: $ => $.run(Latest.make({ topic: $.model.topic, after: newest($.model) })),
     Arrived: ($, { story, topic }) =>
       topic !== $.model.topic || $.model.stories.some(s => s.id === story.id)
         ? $.model
@@ -133,7 +136,8 @@ export const Feed = component({
   },
   subscriptions: ({ model }) => [
     model.loading && RuneLive.drive("pulse", "pulse", pulse),
-    model.live && Subscription.make("poll", Stream.tick("2 seconds").pipe(Stream.as(Message.Polled())))
+    // Keyed by topic: picking another topic closes this stream and opens the next.
+    model.live && Subscription.make(`live-${model.topic}`, live(model.topic, newest(model)))
   ],
   view: (h, model) => {
     const q = model.topicQuery.trim().toLowerCase()

@@ -55,7 +55,15 @@ On macOS the `.app` is signed ad hoc unless you pass a Developer ID (`--sign`, o
 (`dotnet tool install --global wix --version 6.0.2`), Linux `appimagetool`. Signing and the
 credentials: [CONTRIBUTING.md, "Packaging apps"](CONTRIBUTING.md#packaging-apps).
 Packaged apps can post notifications with `RuneNotify` (`post`, `remove`, `permission`,
-`clicks`).
+`clicks`). `RuneSocket` reads a daemon's Unix or TCP socket as a `Stream` of lines or decoded
+NDJSON events, with no polling:
+
+```ts
+import { RuneSocket } from "@just-be/effect-rune/services"
+
+Subscription.make("daemon", RuneSocket.json({ unix: "~/.myapp/daemon.sock" }, Event, { send: "subscribe\n" })
+  .pipe(Stream.map(event => Message.Event({ event }))))
+```
 
 ## Rust apps: the library
 
@@ -78,9 +86,9 @@ its own thread; Rune draws it natively.
 | `crates/effect-rune-ios` | iOS host: Rune's `LayerHost` + the `effect-js` thread, a C ABI (`include/effect_rune.h`) and the Swift `EffectRuneView` |
 | `examples/counter` | The M1 demo and its headless tests |
 | `examples/counter-ios` | The counter as an iOS app: `staticlib` crate + Xcode project (`ios/`) with an XCUITest |
-| `examples/presets` | App registrations (leaf + container), Kit token styles; lifetime and failure fixtures |
+| `examples/presets` | App registrations (leaf + container), Kit token styles; lifetime, failure and host stream fixtures |
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
-| `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
+| `examples/feed` | Host functions (fetch) and a host stream (live stories), `virtualList`, Kit list, enter/exit motion, `Live` values |
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
 | `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |

@@ -116,7 +116,19 @@ impl HostFunctions {
             let decoded: Result<A, String> =
                 serde_json::from_value(args).map_err(|e| format!("bad arguments to {label}: {e}"));
             let fut = decoded.map(|a| f(a, StreamSink::new(channel.clone())));
+            // A producer that panics (or a future dropped before it finished) still ends the
+            // script's Stream, instead of leaving it waiting forever. After a close it is a no-op.
+            struct Unfinished(Arc<Channel>);
+            impl Drop for Unfinished {
+                fn drop(&mut self) {
+                    self.0.finish(End::Broken {
+                        message: "the stream's producer panicked".to_owned(),
+                    });
+                }
+            }
+            let guard = Unfinished(channel.clone());
             Box::pin(async move {
+                let _guard = guard;
                 let end = match fut {
                     Err(message) => End::Broken { message },
                     Ok(fut) => match fut.await {

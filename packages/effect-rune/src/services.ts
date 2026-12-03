@@ -1,6 +1,6 @@
 /**
  * The runner's standard services (docs/DESIGN.md section 6.2): HTTP, preferences, files,
- * shell, clipboard and notifications, as typed Effects over host functions. `effect-rune run` (and any runner built with
+ * shell, clipboard, notifications and socket streams, as typed Effects over host functions. `effect-rune run` (and any runner built with
  * `effect_rune_runner::Runner`) registers them; a library app gets them by calling
  * `effect_rune_runner::services::install` on its `HostFunctions`.
  *
@@ -19,9 +19,9 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Result from "effect/Result"
 import * as Schema from "effect/Schema"
 import * as Stream from "effect/Stream"
-import { RuneHost } from "./command.ts"
+import { RuneHost, type StreamBuffer } from "./command.ts"
 import { utf8 } from "./globals.ts"
-import { HostCallError, type Json, make } from "./host.ts"
+import { HostCallError, type Json, make, stream } from "./host.ts"
 
 type Run<A> = Effect.Effect<A, HostCallError, RuneHost>
 
@@ -352,6 +352,75 @@ export const RuneShell = {
   openUrl: (url: string): Run<void> => Effect.asVoid(openUrl({ url })),
   /** Opens a file or folder with its default app (Finder for a folder). */
   openPath: (path: string): Run<void> => Effect.asVoid(openPath({ path }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Socket
+
+/** Where `RuneSocket` connects: a Unix socket path (`~` expands) or a TCP `host:port`. */
+export type SocketAddress = { readonly unix: string } | { readonly tcp: string }
+
+/** Why a socket stream failed. `decode` is `RuneSocket.json`'s: a line that is not the schema. */
+export class SocketError extends Schema.TaggedError<SocketError>()("SocketError", {
+  reason: Schema.Literals(["badAddress", "connect", "write", "read", "lineTooLong", "decode"]),
+  message: Schema.String
+}) {}
+
+export interface SocketOptions {
+  /** Written once connected (a subscribe request, say). End it with `\n` for a line protocol. */
+  readonly send?: string | undefined
+  /** A longer line fails the stream (`lineTooLong`). Default 1 MiB. */
+  readonly maxLineBytes?: number | undefined
+  /** Default 5000 (TCP). */
+  readonly connectTimeoutMs?: number | undefined
+  /** Lines waiting for the script; when full the socket is not read (`suspend`, the default). */
+  readonly buffer?: StreamBuffer | undefined
+}
+
+const socketLines = stream("effect-rune/socket.lines", {
+  args: Schema.Struct({
+    address: Schema.Union([Schema.Struct({ unix: Schema.String }), Schema.Struct({ tcp: Schema.String })]),
+    send: optional(Schema.String),
+    maxLineBytes: optional(Schema.Number),
+    connectTimeoutMs: optional(Schema.Number)
+  }),
+  item: Schema.String,
+  error: SocketError
+})
+
+const jsonLine = <A>(schema: Schema.Codec<A, any>) => {
+  const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(schema))
+  return (line: string) =>
+    Effect.mapError(decode(line), e => new SocketError({ reason: "decode", message: e.message }))
+}
+
+/**
+ * Reads a daemon's socket as a `Stream` (the `effect-rune/socket.lines` host stream): no
+ * polling, no long-poll call held open. Each line arrives as it is read; closing the Stream's
+ * scope (interrupting it, a `take`, the Subscription ending) shuts the socket down.
+ *
+ * ```ts
+ * Subscription.make("daemon", RuneSocket.json({ unix: "~/.helm/daemon.sock" }, Event, { send: '{"subscribe":"*"}\n' })
+ *   .pipe(Stream.map(e => Message.Event({ e }))))
+ * ```
+ */
+export const RuneSocket = {
+  /** Every line read (without its `\n`), until the other side closes the socket. */
+  lines: (address: SocketAddress, options: SocketOptions = {}): Stream.Stream<string, SocketError | HostCallError, RuneHost> =>
+    socketLines({
+      address,
+      send: options.send,
+      maxLineBytes: options.maxLineBytes,
+      connectTimeoutMs: options.connectTimeoutMs
+    }, options.buffer),
+  /** `lines`, each a JSON value decoded with `schema` (NDJSON). Blank lines are skipped. */
+  json: <A>(address: SocketAddress, schema: Schema.Codec<A, any>, options: SocketOptions = {}): Stream.Stream<A, SocketError | HostCallError, RuneHost> => {
+    const decode = jsonLine(schema)
+    return RuneSocket.lines(address, options).pipe(
+      Stream.filter(line => line.trim() !== ""),
+      Stream.mapEffect(decode)
+    )
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 //! The standard services a TS-only app gets (docs/DESIGN.md section 6.2): HTTP, preferences,
-//! files, shell and notifications (`notify`), registered as host functions. `@just-be/effect-rune/services` is their typed
+//! files, shell, notifications (`notify`) and socket streams (`socket`), registered as host functions. `@just-be/effect-rune/services` is their typed
 //! TS side (`RuneHttp`, `RunePrefs`, `RuneFiles`, `RuneShell`); the names and JSON shapes here
 //! are that module's contract. Every call runs on its own thread (`HostFunctions::add_blocking`),
 //! so blocking I/O is fine.
@@ -59,6 +59,7 @@ pub fn install(host: HostFunctions, config: &ServiceConfig) -> HostFunctions {
     let host = prefs(host, config);
     let host = files(host, config);
     let host = crate::notify::install(host, config);
+    let host = crate::socket::install(host);
     shell(host)
 }
 

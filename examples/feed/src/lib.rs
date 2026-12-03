@@ -1,14 +1,14 @@
 //! The M3 demo: `app.ts` (an `effect/ui` story feed) rendered by Rune, with the stories served
 //! by host functions in this crate. The TS is bundled by `build.rs` and runs on the `effect-js`
-//! thread; `fetchStories` and `fetchLatest` run on threads of their own, as a network client
+//! thread; `fetchStories` and the `latestStories` stream run on threads of their own, as a network client
 //! would, and their results settle the script's Effects.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use effect_rune::{EffectView, Registry};
-use effect_rune_js::{EffectRuntime, HostFunctions, Options, Script};
+use effect_rune_js::{EffectRuntime, HostFunctions, Options, Script, StreamSink};
 use rune::{App, AppSpec, Cx, El};
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,7 @@ pub const TOPICS: [&str; 7] = [
 /// Stories per page.
 pub const PAGE: usize = 20;
 
-/// The newest story when the app starts; `fetchLatest` finds ones after it.
+/// The newest story when the app starts; `latestStories` publishes ones after it.
 pub const NEWEST: u64 = 10_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -106,6 +106,10 @@ pub struct Backend {
     latency_ms: Arc<AtomicU64>,
     offline: Arc<AtomicBool>,
     newest: Arc<AtomicU64>,
+    /// How often `latestStories` publishes a story.
+    every_ms: Arc<AtomicU64>,
+    /// `latestStories` producers running now.
+    live: Arc<AtomicUsize>,
 }
 
 impl Backend {
@@ -114,7 +118,21 @@ impl Backend {
             latency_ms: Arc::new(AtomicU64::new(latency.as_millis() as u64)),
             offline: Arc::new(AtomicBool::new(false)),
             newest: Arc::new(AtomicU64::new(NEWEST)),
+            every_ms: Arc::new(AtomicU64::new(2_000)),
+            live: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// `latestStories` publishes a story every `every` (2 s by default).
+    pub fn publish_every(self, every: Duration) -> Self {
+        self.every_ms
+            .store(every.as_millis() as u64, Ordering::SeqCst);
+        self
+    }
+
+    /// How many `latestStories` streams are open: 0 once the script stopped listening.
+    pub fn live_streams(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
     }
 
     /// While offline, every call fails with "offline".
@@ -133,7 +151,7 @@ impl Backend {
         }
     }
 
-    /// `fetchStories` and `fetchLatest`, as `app.ts` declares them.
+    /// `fetchStories` and the `latestStories` stream, as `app.ts` declares them.
     pub fn host(&self) -> HostFunctions {
         #[derive(Deserialize)]
         struct Query {
@@ -145,21 +163,55 @@ impl Backend {
             after: u64,
             topic: Option<String>,
         }
+        /// `app.ts`' `FeedError`.
+        #[derive(Serialize)]
+        #[serde(tag = "_tag")]
+        enum FeedError {
+            Offline { message: String },
+        }
         let (b1, b2) = (self.clone(), self.clone());
         HostFunctions::new()
             .add_blocking("fetchStories", move |q: Query| {
                 b1.wait()?;
                 Ok::<_, String>(page(q.topic.as_deref(), q.page))
             })
-            .add_blocking("fetchLatest", move |a: After| {
-                b2.wait()?;
-                // A story newer than anything served yet, in the topic asked for.
-                let mut id = b2.newest.load(Ordering::SeqCst).max(a.after) + 1;
-                while !matches(id, a.topic.as_deref()) {
-                    id += 1;
+            .add_stream_blocking("latestStories", move |a: After, sink: StreamSink<Story>| {
+                struct Open(Arc<AtomicUsize>);
+                impl Drop for Open {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
                 }
-                b2.newest.fetch_max(id, Ordering::SeqCst);
-                Ok::<_, String>(story(id))
+                b2.live.fetch_add(1, Ordering::SeqCst);
+                let _open = Open(b2.live.clone());
+                let mut after = a.after;
+                // Publishes until the script stops listening (a send fails) or the feed drops.
+                loop {
+                    // Waits a period in short naps, so a close is noticed within 10 ms.
+                    let due = std::time::Instant::now()
+                        + Duration::from_millis(b2.every_ms.load(Ordering::SeqCst));
+                    while std::time::Instant::now() < due {
+                        if sink.is_closed() {
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    if b2.offline.load(Ordering::SeqCst) {
+                        return Err(FeedError::Offline {
+                            message: "offline: the live feed dropped".to_owned(),
+                        });
+                    }
+                    // A story newer than anything served yet, in the topic asked for.
+                    let mut id = b2.newest.load(Ordering::SeqCst).max(after) + 1;
+                    while !matches(id, a.topic.as_deref()) {
+                        id += 1;
+                    }
+                    b2.newest.fetch_max(id, Ordering::SeqCst);
+                    after = id;
+                    if sink.send_blocking(story(id)).is_err() {
+                        return Ok(());
+                    }
+                }
             })
     }
 }

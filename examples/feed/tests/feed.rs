@@ -1,6 +1,6 @@
 //! The feed headless, through the real `effect-js` thread and real host functions: stories
 //! fetched off-thread, a virtualized list, enter/exit motion, `Live` values that move without
-//! commits, the Kit topic list with its search field, failure and retry, and live polling.
+//! commits, the Kit topic list with its search field, failure and retry, and the live feed (a host stream).
 
 use std::time::Duration;
 
@@ -162,20 +162,42 @@ fn a_failed_fetch_shows_an_error_and_retry_recovers() {
 }
 
 #[test]
-fn live_polling_prepends_new_stories_with_an_enter_transition() {
-    let (mut h, _b) = loaded();
+fn the_live_feed_prepends_pushed_stories_and_switching_it_off_stops_the_rust_side() {
+    let backend = Backend::new(Duration::from_millis(30)).publish_every(Duration::from_millis(150));
+    let mut h = start_with(&backend);
+    h.until("the first page", |h| h.text_of("count") == "20 stories");
     h.press("live");
     let key = format!("story-{}", NEWEST + 1);
-    h.until("a polled story", |h| h.element(&key).is_some());
+    h.until("a pushed story", |h| h.element(&key).is_some());
+    assert_eq!(backend.live_streams(), 1);
     // The new row slides in: its first frames are offset or faded.
     let e = h.element(&key).unwrap();
     assert!(
         e.opacity < 1.0 || e.rect != e.target,
         "the new row is still entering: {e:?}"
     );
-    h.frames(90, 0.016);
-    let e = h.element(&key).unwrap();
-    assert_eq!(e.opacity, 1.0);
-    assert_eq!(h.text_of("count"), "21 stories");
+    h.until("a second pushed story", |h| {
+        h.element(&format!("story-{}", NEWEST + 2)).is_some()
+    });
+    // Off: the subscription's scope closes the host stream, and the producer returns.
+    h.press("live");
+    h.until("the producer stopping", |_| backend.live_streams() == 0);
+    let count = h.text_of("count");
+    h.frames(30, 0.016);
+    std::thread::sleep(Duration::from_millis(400));
+    h.frames(5, 0.016);
+    assert_eq!(h.text_of("count"), count, "nothing arrives once it is off");
+    h.shutdown();
+}
+
+#[test]
+fn the_live_feed_failing_shows_its_typed_error() {
+    let backend = Backend::new(Duration::from_millis(30)).publish_every(Duration::from_millis(50));
+    let mut h = start_with(&backend);
+    h.until("the first page", |h| h.text_of("count") == "20 stories");
+    backend.set_offline(true);
+    h.press("live");
+    h.until("the feed's error", |h| h.shows("the live feed dropped"));
+    h.until("the producer stopping", |_| backend.live_streams() == 0);
     h.shutdown();
 }

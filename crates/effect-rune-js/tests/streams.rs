@@ -130,6 +130,14 @@ fn counting() -> HostFunctions {
             }
             Ok(())
         })
+        .add_stream_blocking("panics", |n: u32, sink: StreamSink<u32>| {
+            for i in 0..n {
+                let _ = sink.send_blocking(i);
+            }
+            panic!("the producer broke");
+            #[allow(unreachable_code)]
+            Ok::<(), CountError>(())
+        })
 }
 
 #[test]
@@ -179,6 +187,21 @@ fn the_producers_error_reaches_the_script_as_json() {
         line,
         r#"end {"_tag":"Failed","error":{"_tag":"TooMany","limit":1000000}}"#
     );
+}
+
+#[test]
+fn a_producer_that_panics_breaks_the_stream_after_what_it_sent() {
+    let run = Run::start(
+        counting(),
+        r#"
+        var got = 0
+        consume("panics", 3, null, function (items) { got += items.length }, function (end) {
+          console.log("end " + got + " " + end._tag + " " + end.message)
+        })
+        "#,
+    );
+    let (_, line) = run.line("end");
+    assert_eq!(line, "end 3 Broken the stream's producer panicked");
 }
 
 #[test]

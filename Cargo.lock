@@ -2699,9 +2699,11 @@ dependencies = [
  "effect-rune",
  "effect-rune-build",
  "effect-rune-js",
+ "effect-rune-runner",
  "rune",
  "rune-kit",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
