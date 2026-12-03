@@ -131,6 +131,9 @@ fn host_streams_through_runehostfn_and_runesocket() {
                 eprintln!("[js {level:?}] {msg}");
             }
         }),
+        // A fifth of the default: a burst must not hold one event-loop turn, however slow the
+        // machine (CI), so the stream yields between batches it did not wait for.
+        time_limit: Duration::from_millis(50),
         ..Options::default()
     };
     let before = running_host_threads();

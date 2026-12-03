@@ -517,7 +517,9 @@ Subscription.make("live", latestStories({ after, topic }).pipe(Stream.map(Messag
 - **Batching.** The producer wakes JS only when the queue goes from empty to not empty; a pull
   takes everything queued as one chunk, which `Stream.fromPull` hands on as one `Chunk`. A burst
   of 10k values costs a handful of JS wakeups, not 10k. Values arrive on the `effect-js` thread
-  and microtasks are drained after each wake, as for calls.
+  and microtasks are drained after each wake, as for calls. A pull that finds values without
+  having waited yields (`Effect.yieldNow`) first, so a producer that keeps the queue full gets
+  one event-loop turn per batch and never runs the script into its `time_limit`.
 - **Cancellation.** Closing the Stream's scope (a `take` is satisfied, the fiber is interrupted,
   a Subscription goes away, the runtime shuts down) closes the queue: waiting `send`s return
   `Err(Closed)`, `on_close` callbacks run, an async producer is dropped. Each producer's thread

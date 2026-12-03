@@ -161,7 +161,16 @@ const open = <A, E>(
     }
     // An end that came with the last items, for the next pull.
     let ended: StreamEnd | undefined
-    const pull: Effect.Effect<readonly [A, ...Array<A>], E | HostCallError | Cause.Done> = Effect.suspend(() => {
+    // Whether the last pull found items without parking. A producer that keeps the buffer full
+    // would otherwise keep this fiber pulling inside one event-loop turn (the wake that resumed
+    // it) past the runtime's time limit; yielding between such batches gives each its own turn.
+    // A trickle parks every time and never pays for the yield.
+    let flowing = false
+    const pull: Effect.Effect<readonly [A, ...Array<A>], E | HostCallError | Cause.Done> = Effect.suspend(() =>
+      flowing ? Effect.andThen(Effect.yieldNow, take) : take
+    )
+    const take: Effect.Effect<readonly [A, ...Array<A>], E | HostCallError | Cause.Done> = Effect.suspend(() => {
+      flowing = false
       if (ended !== undefined) return finish(ended)
       woken = false
       const batch = handle.pull()
@@ -175,7 +184,9 @@ const open = <A, E>(
         if (Exit.isFailure(exit)) return Effect.failCause(exit.cause)
         out.push(exit.value)
       }
-      return Arr.isArrayNonEmpty(out) ? Effect.succeed(out) : Effect.andThen(parked, pull)
+      if (!Arr.isArrayNonEmpty(out)) return Effect.andThen(parked, pull)
+      flowing = true
+      return Effect.succeed(out)
     })
     return Stream.fromPull(Effect.succeed(pull))
   }))
