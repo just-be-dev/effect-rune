@@ -14,10 +14,18 @@ import type { RuneNode } from "./adapter.ts"
 import * as Schema from "effect/Schema"
 import type {
   ButtonProps,
+  CopyEvent,
   ErrorCardProps,
+  ImageErrorEvent,
+  ImageLoadEvent,
+  ImageProps,
+  LinkEvent,
   ListProps,
   LiveBinding,
   LiveProp,
+  MarkdownProps,
+  MermaidErrorEvent,
+  MermaidProps,
   SliderProps,
   SpringSpec,
   Style,
@@ -123,6 +131,37 @@ class ControlBuilder<Msg> extends View.ElementBuilder<Msg, never, any, RuneNode>
   }
 }
 
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// No `btoa`: the runtime (QuickJS) and the bare tsconfig have no DOM.
+const base64 = (bytes: Uint8Array): string => {
+  const out: Array<string> = []
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!, b = bytes[i + 1], c = bytes[i + 2]
+    const n = (a << 16) | ((b ?? 0) << 8) | (c ?? 0)
+    out.push(
+      B64[n >> 18]! + B64[(n >> 12) & 63]! + (b === undefined ? "=" : B64[(n >> 6) & 63]!) +
+        (c === undefined ? "=" : B64[n & 63]!)
+    )
+  }
+  return out.join("")
+}
+
+/** A `data:` URL holding `bytes` (`kit.image`'s `src` for in-memory pictures). */
+export const dataUrl = (bytes: Uint8Array, mime: string): string => `data:${mime};base64,${base64(bytes)}`
+
+/** `kit.image`: a [`Control`] that also takes in-memory bytes. */
+export interface ImageControl<Msg> extends Control<Msg, ImageProps, { load: ImageLoadEvent; error: ImageErrorEvent }> {
+  /** Shows `bytes` (PNG, JPEG, GIF, WebP, SVG…) of type `mime`, sent as a `data:` URL. */
+  bytes(bytes: Uint8Array, mime: string): this
+}
+
+class ImageBuilder<Msg> extends ControlBuilder<Msg> {
+  bytes(bytes: Uint8Array, mime: string): this {
+    return this.prop("src", dataUrl(bytes, mime))
+  }
+}
+
 /** Kit controls (`effect_rune::kit`). `undefined` payloads are unit events. */
 export interface Kit<Msg> {
   readonly button: Control<Msg, ButtonProps, { press: undefined }>
@@ -137,6 +176,23 @@ export interface Kit<Msg> {
    * above it; its `value` is controlled like a text field's and each edit sends `change`.
    */
   readonly list: Control<Msg, ListProps, { select: number; change: string }>
+  /**
+   * Markdown (`source`), selectable and wrapping. `link` sends the destination and its words:
+   * route it yourself (`RuneServices.Url.open`, or navigate). Code blocks are highlighted and
+   * get a copy button (`copy`); images that fail send `imageError`.
+   */
+  readonly markdown: Control<
+    Msg,
+    MarkdownProps,
+    { link: LinkEvent; copy: CopyEvent; imageError: ImageErrorEvent }
+  >
+  /** A Mermaid diagram (`source`). One that does not draw shows its error and sends `error`. */
+  readonly mermaid: Control<Msg, MermaidProps, { error: MermaidErrorEvent }>
+  /**
+   * A picture from a path, URL or `data:` URL (`src`), or bytes (`.bytes(data, mime)`).
+   * `load` sends its size once it decodes, `error` why it will not show (alt text shows instead).
+   */
+  readonly image: ImageControl<Msg>
 }
 
 type Tags<Msg> = {
@@ -164,7 +220,16 @@ const kit: Kit<never> = {
     { change: string; submit: undefined }
   >,
   errorCard: new ControlBuilder("kit.errorCard") as Control<never, ErrorCardProps, {}>,
-  list: new ControlBuilder("kit.list") as Control<never, ListProps, { select: number; change: string }>
+  list: new ControlBuilder("kit.list") as Control<never, ListProps, { select: number; change: string }>,
+  markdown: new ControlBuilder("kit.markdown") as Control<
+    never,
+    MarkdownProps,
+    { link: LinkEvent; copy: CopyEvent; imageError: ImageErrorEvent }
+  >,
+  mermaid: new ControlBuilder("kit.mermaid") as Control<never, MermaidProps, { error: MermaidErrorEvent }>,
+  // SAFETY: ImageBuilder has `bytes` and ControlBuilder's methods; the cast only narrows the
+  // untyped `any` events and props to ImageControl's (as the other controls do).
+  image: new ImageBuilder("kit.image") as unknown as ImageControl<never>
 }
 
 export const vocabulary: View.Vocabulary<Elements> = {

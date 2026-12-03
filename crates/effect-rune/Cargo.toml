@@ -8,11 +8,25 @@ publish.workspace = true
 
 [dependencies]
 rune.workspace = true
-rune-kit.workspace = true
+# `kit.markdown` and `kit.mermaid`: pulldown-cmark, the built-in syntax highlighter and native
+# Mermaid diagrams (docs/DESIGN.md section 4.5).
+rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
+# The `link` event's text: the link's words, read back from the Markdown source.
+pulldown-cmark = { version = "0.13", default-features = false }
+# `data:` image URLs.
+base64 = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 # Derives the TypeScript copies of the protocol types; `cargo test` writes them (see .cargo/config.toml).
 ts-rs.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Remote images (`kit.image`, Markdown `![]()`) on native, behind the `http` feature.
+ureq = { version = "3", optional = true }
+
+[features]
+# Fetch `http(s):` image sources on a background thread (native; web always can).
+http = ["dep:ureq"]
 
 [lints]
 workspace = true

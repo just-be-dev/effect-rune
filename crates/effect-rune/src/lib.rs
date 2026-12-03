@@ -12,9 +12,11 @@
 mod events;
 pub mod kit;
 mod live;
+pub mod media;
 pub mod motion;
 pub mod protocol;
 mod registry;
+pub mod rich;
 mod style;
 mod view;
 

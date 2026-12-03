@@ -7,6 +7,7 @@
 //! | `kit.slider` | `rune_kit::Slider` | `value`, `min`, `max`, `step`, `label`, `width`, `disabled` | `change: number` |
 //! | `kit.textField` | `rune_kit::TextInput` (in a `Field` when labelled) | controlled `value`, `placeholder`, `label`, `error`, `width`, `secure`, `large`, `disabled`, `clearButton` | `change: string`, `submit` |
 //! | `kit.errorCard` | the error card failures show | `title`, `message` | |
+//! | `kit.markdown`, `kit.mermaid`, `kit.image` | see [`crate::rich`] | | |
 //! | `kit.list` | `rune_kit::List` under an optional search field | `items`, `active`, `divider`, `emptyMessage`, controlled `value` (the search text), `searchPlaceholder` | `select: number`, `change: string` |
 
 use rune::{col, text};
@@ -330,5 +331,8 @@ pub fn registrations<S: 'static>() -> Vec<Registration<S>> {
         text_field(),
         error_card(),
         list(),
+        crate::rich::markdown(),
+        crate::rich::mermaid(),
+        crate::rich::image(),
     ]
 }

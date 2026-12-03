@@ -315,6 +315,9 @@ The first five are button, text field, toggle, slider and list; the rest follow 
 | `kit.slider` | `rune_kit::Slider` | controlled `value`, `range`, `step`, `change: number` |
 | `kit.textField` | `rune::text_input(&TextEdit, ..)` via Kit's field | controlled `value`, `change: string`, `submit` |
 | `kit.list` | `rune_kit::List` (optional search, grouped rows, active and selected row) | items, controlled `selected`, `select`, `activate`; large lists use `virtualList` inside |
+| `kit.markdown` | `rune_kit::Markdown` (code frames, inline mermaid, images) | `source`, theming; `link`, `copy`, `imageError` |
+| `kit.mermaid` | `rune_mermaid` (`try_prepare_drawing`) | `source`; failure shown in place, `error` |
+| `kit.image` | `rune::Image` via a shared `ImageCache` | `src`/bytes, `fit`; `load`, `error` |
 | `kit.checkbox`, `kit.segmented`, `kit.select`, `kit.tabs`, … | rune-kit components, added after the first five | each is one registration |
 | `defineRuneView(name)` | app registration (section 5) | |
 
@@ -350,8 +353,8 @@ and measurement; JS never sees sizes.
 ### 4.5 Text
 
 Text nodes become `rune::text(value)` with the inherited text style; `text` accepts `font`, `size`,
-`weight`, `color`, `lines`, `align`. Rune shapes and wraps. Rich text later through rune-kit's
-`markdown` as `kit.markdown`.
+`weight`, `color`, `lines`, `align`. Rune shapes and wraps. Rich text is `kit.markdown`
+(rune-kit's `Markdown`), with `kit.mermaid` and `kit.image` beside it; see "Rich text as built".
 
 ### 4.6 Lists and keys
 
@@ -612,6 +615,7 @@ effect-rune/
 │   ├── presets/               # app registration (segmented picker), container registration
 │   ├── form/                  # text fields, controlled values, validation in the Model
 │   ├── feed/                  # virtualList, async Commands, host functions, Live progress
+│   ├── markdown/              # kit.markdown, kit.mermaid, kit.image; links routed by the model
 │   ├── gallery/               # every tag, used by headless snapshot tests
 │   ├── todo-ts/               # TS only: `effect-rune run`, no Cargo.toml
 │   └── presets-runner/        # custom runner: Runner + an app registration
@@ -1157,6 +1161,48 @@ runs and (MSI) uninstalls in the `check` jobs, and installs and runs on a fresh 
   builds (the package is the build machine's arch), MSI for arm64, auto-update, file
   associations and URL schemes (`rune-notify`'s activation scheme is not wired), Flatpak or
   `.deb`, DMG.
+
+### Rich text as built
+
+`kit.markdown`, `kit.mermaid` and `kit.image` (`crates/effect-rune/src/rich.rs`, images in
+`media.rs`), shown by `examples/markdown`.
+
+- **Markdown** is rune-kit's `Markdown` with `MarkdownStyle::from_kit`, scaled by `size`
+  (`small` 13 pt, `regular` Kit's body, `large` 17 pt) and recoloured by token props. Selection
+  spans blocks; code is highlighted by rune-kit (13 languages) and wraps by default. **Links are
+  events, never opened by Rust**: `on_link_tx` sends `link { href, text? }`, the words found by
+  parsing the source with `pulldown-cmark` (the handler gets only the URL). With a `link`
+  handler links are Tab stops (Enter opens). Each code block is wrapped (`code_frame`) with a
+  Kit ghost `IconButton` (`kit.i.copy`, key `<node>/copy<i>`) that copies the code to the
+  clipboard and sends `copy { text, language? }`. ```` ```mermaid ```` fences draw inline.
+- **Mermaid**: `try_prepare_drawing` then `try_render_with_hover`, so a bad source never panics;
+  it shows "Diagram error: …" and the source, and sends `error { kind, message, line? }` with
+  `kind` one of `empty`, `unsupported`, `syntax`, `tooLarge`, `internal`.
+- **Images** go through one process-wide `ImageCache` (`media::cache`). Sources: paths, `file:`,
+  `data:` (base64 or percent-encoded; TS's `.bytes(data, mime)` builds one, without `btoa`),
+  and `http(s):` (native: a background `ureq` thread behind the `http` feature, which the runner
+  and examples turn on; 404/410 is `notFound`). A pending picture keeps its box so layout does
+  not shift; a failed one shows rune-kit's broken glyph and the `alt`. `fit` is `contain`,
+  `cover` or `fill` when both `width` and `height` are set; one alone keeps the aspect ratio.
+- **Rebuilding when pictures land.** `EffectView` memoizes subtrees by commit version, so a
+  decoded image would not appear until the next commit. Registrations can say `.media()`;
+  `EffectView` folds `media::epoch()` (bumped on every arrival) into those nodes' and their
+  ancestors' versions. `EffectRuntime::spawn_with_options` sets the cache's waker to an empty
+  `handle.update`, since `wake` alone polls without building; the test `Harness` does the same
+  in `pump`. `load`/`error` events are sent once per node and value (`media::first_report`).
+  Decoded pictures stay held per (src, size) (up to 1,024) so a rebuild does not refetch.
+- **Measured** (`crates/effect-rune/tests/rich_bench.rs`, release, M1 Pro, 720×900 window;
+  medians of 3 runs): a 200 KB document (≈180 sections: lists, quotes, code, tables) mounts in
+  ~48 ms; an empty rebuild costs 2.6 ms, a sibling's commit 7.4 ms, a one-word edit at the end
+  (full re-parse and layout) 12.6 ms, a wheel frame 2.2 ms. 20 KB: 6.6 / 0.16 / 0.5 / 1.3 /
+  0.24 ms. 500 Markdown rows in a `virtualList` (`rowHeight` 96 estimate) mount in 2.4 ms
+  (28 rows mounted, measured heights 83/98/141 pt min/mean/max), a row edit 0.4 ms, a wheel
+  frame 0.5 ms; 100 rows cost the same.
+- **Limits**: rune-kit's `Markdown` lays out the whole document (no block virtualization), so
+  documents past a few hundred KB should be split into `virtualList` rows; Mermaid covers
+  flowchart, sequence and the other `rune_mermaid` types, not kanban and friends (they report
+  `unsupported`); SVG and raster images decode through Rune (`resvg`, `image`); remote images
+  on web use the browser's fetch.
 
 ### Risks
 

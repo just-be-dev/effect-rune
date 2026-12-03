@@ -61,7 +61,7 @@ Packaged apps can post notifications with `RuneNotify` (`post`, `remove`, `permi
 
 ```sh
 mise install && bun install
-cargo run -p feed --release      # or: counter, form, presets
+cargo run -p feed --release      # or: counter, form, presets, markdown
 ```
 
 The TS app (`examples/counter/app.ts`) is plain `effect/ui`, written with the
@@ -81,12 +81,30 @@ its own thread; Rune draws it natively.
 | `examples/presets` | App registrations (leaf + container), Kit token styles; lifetime and failure fixtures |
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
 | `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
+| `examples/markdown` | `kit.markdown` (links, code copy, inline diagrams), `kit.mermaid`, `kit.image`; links routed by the model; a 500-message `virtualList` |
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
 | `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |
 | `scripts/init-check.mjs` | Runs `effect-rune init` from the tarballs, then `npm install` and `npm run check` in the new app (CI) |
 | `scripts/package-smoke.mjs` | Packages todo-ts (`effect-rune package`), installs it as a user would and runs it headless (CI) |
 | `scripts/linux.sh` | Runs a command in the Linux Docker image (`scripts/linux.Dockerfile`) |
+
+### Rich text
+
+| Tag | Props | Events |
+| --- | --- | --- |
+| `h.kit.markdown` | `source`, `size` (`small`/`regular`/`large`), `color`, `mutedColor`, `linkColor`, `headingColor`, `selectable`, `copySource`, `wrapCode`, `copyButton`, `highlight`, `streaming`, `hardBreaks`, `autolink`, `proseWidth`, `imageBase` | `link: { href, text? }`, `copy: { text, language? }`, `imageError` |
+| `h.kit.mermaid` | `source`, `maxWidth`, `showSource` | `error: { kind, message, line? }` |
+| `h.kit.image` | `src` (path, `file:`, `http(s):`, `data:`) or `.bytes(data, mime)`, `alt`, `width`, `height`, `fit` (`contain`/`cover`/`fill`) | `load: { src, width, height }`, `error: { src, message, notFound }` |
+
+Links never open by themselves: `link` hands the model the `href` and the link's words, and the
+app decides (route `app:` links, open the rest with `RuneShell.openUrl`). Failures (a bad
+diagram, a missing picture) show in place and arrive as typed events, once per value.
+
+```ts
+h.kit.markdown.key("doc").prop("source", text)
+  .on("link", e => Message.Linked({ href: e.href, text: e.text ?? null }))
+```
 
 ## iOS
 
