@@ -85,6 +85,7 @@ pub struct Registration<S> {
     name: String,
     container: bool,
     input: bool,
+    media: bool,
     build: Box<Build<S>>,
     _state: PhantomData<fn(&mut S)>,
 }
@@ -104,6 +105,7 @@ impl<S: 'static> Registration<S> {
             name: name.into(),
             container: false,
             input: false,
+            media: false,
             build: Box::new(move |props, cx, _children| {
                 let p: P = decode(props)?;
                 Ok(build(&p, emit(cx), cx.kit))
@@ -125,6 +127,7 @@ impl<S: 'static> Registration<S> {
             name: name.into(),
             container: true,
             input: false,
+            media: false,
             build: Box::new(move |props, cx, children| {
                 let p: P = decode(props)?;
                 Ok(build(&p, emit(cx), cx.kit, children))
@@ -148,6 +151,7 @@ impl<S: 'static> Registration<S> {
             name: name.into(),
             container: false,
             input: true,
+            media: false,
             build: Box::new(move |props, cx, _children| {
                 let p: P = decode(props)?;
                 let empty = TextEdit::default();
@@ -163,6 +167,19 @@ impl<S: 'static> Registration<S> {
             }),
             _state: PhantomData,
         }
+    }
+
+    /// Builds again when an image from [`crate::media`] lands (decoded, failed or fetched): for
+    /// a view that shows images from `media::resolve` (`kit.image`, `kit.markdown`). Without
+    /// it, a memoized ancestor keeps the view as it was when the image was still pending.
+    pub fn media(mut self) -> Self {
+        self.media = true;
+        self
+    }
+
+    /// Whether the view shows images from [`crate::media`].
+    pub fn is_media(&self) -> bool {
+        self.media
     }
 
     pub fn name(&self) -> &str {
@@ -228,7 +245,7 @@ impl<S: 'static> Registry<S> {
     }
 
     /// The built-in Kit controls (`kit.button`, `kit.toggle`, `kit.slider`, `kit.textField`,
-    /// `kit.errorCard`).
+    /// `kit.errorCard`, `kit.list`) and rich text (`kit.markdown`, `kit.mermaid`, `kit.image`).
     pub fn kit() -> Self {
         crate::kit::registrations()
             .into_iter()

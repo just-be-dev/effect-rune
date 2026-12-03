@@ -29,6 +29,8 @@ pub struct Harness<S: 'static> {
     js: Option<EffectRuntime>,
     lens: fn(&mut S) -> &mut EffectView<S>,
     logs: Arc<Mutex<Vec<(Level, String)>>>,
+    /// `media::epoch` at the last pump: pictures that landed since rebuild the view.
+    media: u64,
 }
 
 impl<S: 'static> Harness<S> {
@@ -79,6 +81,7 @@ impl<S: 'static> Harness<S> {
             js: Some(js),
             lens,
             logs,
+            media: effect_rune::media::epoch(),
         };
         h.until("the first commit", |h| *h.status() == Status::Running);
         h
@@ -103,11 +106,17 @@ impl<S: 'static> Harness<S> {
             .collect()
     }
 
-    /// Applies everything the JS thread has sent, then lays out a frame.
+    /// Applies everything the JS thread has sent, rebuilds for pictures that landed (what the
+    /// app's media waker does), then lays out a frame.
     pub fn pump(&mut self) {
         while let Ok(m) = self.rx.try_recv() {
             let lens = self.lens;
             self.rt.update(move |s, tx| lens(s).receive(m, tx));
+        }
+        let epoch = effect_rune::media::epoch();
+        if epoch != self.media {
+            self.media = epoch;
+            self.rt.update(|_, _| {});
         }
         self.rt.frame(0.016);
     }

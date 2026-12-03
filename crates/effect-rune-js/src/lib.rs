@@ -251,6 +251,10 @@ impl EffectRuntime {
         handle: AppHandle<S>,
         lens: fn(&mut S) -> &mut EffectView<S>,
     ) -> Self {
+        // Pictures (`kit.image`, Markdown images) rebuild this window when they land: an empty
+        // update, since `wake` alone only polls; the build folds `media::epoch` into versions.
+        let w = handle.clone();
+        effect_rune::media::set_waker(std::sync::Arc::new(move || w.update(|_, _| {})));
         let h = handle.clone();
         let runtime = Self::start(script, options, move |msg| {
             h.update(move |s, tx| lens(s).receive(msg, tx));

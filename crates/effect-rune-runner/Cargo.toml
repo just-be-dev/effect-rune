@@ -14,7 +14,7 @@ name = "effect-rune-runner"
 path = "src/main.rs"
 
 [dependencies]
-effect-rune.workspace = true
+effect-rune = { workspace = true, features = ["http"] }
 effect-rune-js.workspace = true
 # Open, Save and folder dialogs for `RuneFiles`.
 rune = { workspace = true, features = ["native-file-dialog"] }

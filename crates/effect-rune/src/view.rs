@@ -105,6 +105,9 @@ pub struct EffectView<S> {
     nodes: HashMap<NodeId, Node>,
     parents: HashMap<NodeId, NodeId>,
     inputs: HashMap<NodeId, Input>,
+    /// Nodes whose registration shows images ([`Registration::media`](crate::Registration::media)):
+    /// they and their ancestors build again when one lands.
+    media: HashSet<NodeId>,
     events: Option<EventSender>,
     lives: Lives,
     /// Text edits sent and not answered yet: their replies land at once, as typing does.
@@ -142,6 +145,7 @@ impl<S: 'static> EffectView<S> {
             nodes: HashMap::new(),
             parents: HashMap::new(),
             inputs: HashMap::new(),
+            media: HashSet::new(),
             events: None,
             lives: Lives::new(),
             typing: HashSet::new(),
@@ -199,6 +203,7 @@ impl<S: 'static> EffectView<S> {
         self.nodes.clear();
         self.parents.clear();
         self.inputs.clear();
+        self.media.clear();
         self.typing.clear();
         self.events = None;
         self.lives = Lives::new();
@@ -378,6 +383,7 @@ impl<S: 'static> EffectView<S> {
             self.nodes.remove(id);
             self.parents.remove(id);
             self.inputs.remove(id);
+            self.media.remove(id);
         }
         let mut changed = Vec::with_capacity(c.upsert.len());
         for rec in c.upsert {
@@ -401,6 +407,13 @@ impl<S: 'static> EffectView<S> {
             } else {
                 commands_changed |= self.commands.remove(&rec.id)
                     || rec.children.iter().any(|c| self.commands.contains(c));
+            }
+            let media = matches!(&rec.kind, Kind::Registered { name }
+                if self.registry.get(name).is_some_and(|r| r.is_media()));
+            if media {
+                self.media.insert(rec.id);
+            } else {
+                self.media.remove(&rec.id);
             }
             if let Kind::Registered { name } = &rec.kind
                 && self.registry.get(name).is_some_and(|r| r.is_input())
@@ -686,6 +699,18 @@ impl<S: 'static> EffectView<S> {
                 let v: &mut u64 = out.entry(p).or_default();
                 *v = v.wrapping_add(h);
                 at = p;
+            }
+        }
+        // A picture landing changes what a media node shows without a commit, as typing does.
+        let epoch = crate::media::epoch();
+        if epoch > 0 {
+            for &id in &self.media {
+                let mut at = id;
+                while let Some(&p) = self.parents.get(&at) {
+                    let v: &mut u64 = out.entry(p).or_default();
+                    *v = v.wrapping_add(epoch);
+                    at = p;
+                }
             }
         }
         out

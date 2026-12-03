@@ -48,6 +48,17 @@
         "typescript": "7.0.2",
       },
     },
+    "examples/markdown": {
+      "name": "@effect-rune-examples/markdown",
+      "dependencies": {
+        "@just-be/effect-rune": "workspace:*",
+        "effect": "4.2.0",
+      },
+      "devDependencies": {
+        "@types/bun": "1.3.14",
+        "typescript": "7.0.2",
+      },
+    },
     "examples/presets": {
       "name": "@effect-rune-examples/presets",
       "dependencies": {
@@ -99,6 +110,8 @@
     "@effect-rune-examples/feed": ["@effect-rune-examples/feed@workspace:examples/feed"],
 
     "@effect-rune-examples/form": ["@effect-rune-examples/form@workspace:examples/form"],
+
+    "@effect-rune-examples/markdown": ["@effect-rune-examples/markdown@workspace:examples/markdown"],
 
     "@effect-rune-examples/presets": ["@effect-rune-examples/presets@workspace:examples/presets"],
 
