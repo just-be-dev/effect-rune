@@ -4,6 +4,17 @@
     "": {
       "name": "effect-rune-workspace",
     },
+    "examples/app-shell": {
+      "name": "@effect-rune-examples/app-shell",
+      "dependencies": {
+        "@just-be/effect-rune": "workspace:*",
+        "effect": "4.2.0",
+      },
+      "devDependencies": {
+        "@types/bun": "1.3.14",
+        "typescript": "7.0.2",
+      },
+    },
     "examples/composer": {
       "name": "@effect-rune-examples/composer",
       "dependencies": {
@@ -103,6 +114,8 @@
     },
   },
   "packages": {
+    "@effect-rune-examples/app-shell": ["@effect-rune-examples/app-shell@workspace:examples/app-shell"],
+
     "@effect-rune-examples/composer": ["@effect-rune-examples/composer@workspace:examples/composer"],
 
     "@effect-rune-examples/counter": ["@effect-rune-examples/counter@workspace:examples/counter"],

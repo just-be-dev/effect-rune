@@ -97,7 +97,7 @@ bun ../../packages/effect-rune/cli/main.js run main.ts -- --snap todo.png --real
 
 `--realtime` matters for `--snap` here: on Rune's virtual clock the snapshot can be taken
 before the JS thread's first commit. `EFFECT_RUNE_RUNNER=/path/to/binary` or `--runner` picks
-another runner binary. The runner's headless tests (`crates/effect-rune-runner/tests/todo.rs`)
+another runner binary (the env var beats `effectRune.runner` in `package.json`). The runner's headless tests (`crates/effect-rune-runner/tests/todo.rs`)
 call the CLI with `bun` (`BUN=/path/to/bun` to override).
 
 ### Packing and releasing

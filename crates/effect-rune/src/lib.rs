@@ -13,6 +13,7 @@ pub mod commands;
 mod events;
 pub mod kit;
 mod live;
+mod local;
 pub mod media;
 pub mod motion;
 pub mod popover;
@@ -26,11 +27,12 @@ mod view;
 
 pub use events::{Emit, EventSender};
 pub use live::{LiveSlot, Lives};
+pub use local::{PaneChange, PaneProps, PaneSide};
 pub use protocol::{
     Commit, Event, EventId, Hello, Kind, LiveBinding, LiveProp, Motion, NodeId, NodeRecord,
     PROTOCOL_VERSION, Request, SpringSpec,
 };
-pub use registry::{Registration, Registry, TextState};
+pub use registry::{Ctx, NodeState, Registration, Registry, TextState};
 pub use style::{apply_style, resolve_color};
 pub use view::{EffectView, MenuEntry, MenuSpec, Status, error_card};
 

@@ -11,7 +11,7 @@ use rune::{
     Cx, El, GrowthSpec, KeyEvent, Keybind, MenuItem, ScrollSpec, Shortcut, TextEdit, Tx, col, memo,
     row, spacer, text,
 };
-use rune_kit::Kit;
+use rune_kit::{Kit, PaneState};
 
 use crate::commands::{
     Binding, MenuItemProps, MenuProps, MenuRole, ShortcutProps, ShortcutScope, keybind,
@@ -19,6 +19,7 @@ use crate::commands::{
 use crate::events::{Emit, EventSender};
 use crate::kit::TextSelection;
 use crate::live::Lives;
+use crate::local::{Local, PaneSide};
 use crate::motion::{apply_motion, spring};
 use crate::popover::{PopoverKey, PopoverProps, caret_key};
 use crate::protocol::{
@@ -122,6 +123,10 @@ pub struct EffectView<S> {
     /// Nodes whose registration shows images ([`Registration::media`](crate::Registration::media)):
     /// they and their ancestors build again when one lands.
     media: HashSet<NodeId>,
+    /// Rust-side state of stateful registrations (an open select, a split view's panes).
+    locals: HashMap<NodeId, Local>,
+    /// What a pane handler that outlived its node writes to.
+    detached: PaneState,
     events: Option<EventSender>,
     lives: Lives,
     /// Text edits sent and not answered yet: their replies land at once, as typing does.
@@ -160,6 +165,8 @@ impl<S: 'static> EffectView<S> {
             parents: HashMap::new(),
             inputs: HashMap::new(),
             media: HashSet::new(),
+            locals: HashMap::new(),
+            detached: PaneState::new(PaneState::MIN),
             events: None,
             lives: Lives::new(),
             typing: HashSet::new(),
@@ -218,6 +225,7 @@ impl<S: 'static> EffectView<S> {
         self.parents.clear();
         self.inputs.clear();
         self.media.clear();
+        self.locals.clear();
         self.typing.clear();
         self.events = None;
         self.lives = Lives::new();
@@ -329,6 +337,27 @@ impl<S: 'static> EffectView<S> {
         self.typing.insert(event);
     }
 
+    /// Whether stateful node `id`'s popup is open (a select's listbox).
+    pub fn is_open(&self, id: NodeId) -> bool {
+        self.locals.get(&id).is_some_and(|l| l.open)
+    }
+
+    /// Opens or closes stateful node `id`'s popup.
+    pub fn set_open(&mut self, id: NodeId, open: bool) {
+        if let Some(l) = self.locals.get_mut(&id) {
+            l.open = open;
+        }
+    }
+
+    /// Pane `side` of split view node `id`, which Rune's grip and toggle write to. A handler
+    /// that outlives its node gets a detached state.
+    pub fn pane_mut(&mut self, id: NodeId, side: PaneSide) -> &mut PaneState {
+        match self.locals.get_mut(&id).and_then(|l| l.pane_mut(side)) {
+            Some(p) => &mut p.state,
+            None => &mut self.detached,
+        }
+    }
+
     /// Installs where events go. The runtime's first `update` calls this.
     pub fn connect(&mut self, events: EventSender) {
         self.events = Some(events);
@@ -398,6 +427,7 @@ impl<S: 'static> EffectView<S> {
             self.parents.remove(id);
             self.inputs.remove(id);
             self.media.remove(id);
+            self.locals.remove(id);
         }
         let mut changed = Vec::with_capacity(c.upsert.len());
         for rec in c.upsert {
@@ -438,6 +468,14 @@ impl<S: 'static> EffectView<S> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 reconcile(self.inputs.entry(rec.id).or_default(), value, rec.rev);
+            }
+            if let Kind::Registered { name } = &rec.kind
+                && self.registry.get(name).is_some_and(|r| r.is_stateful())
+            {
+                self.locals
+                    .entry(rec.id)
+                    .or_default()
+                    .apply_panes(&rec.props);
             }
             self.nodes.insert(
                 rec.id,
@@ -615,15 +653,17 @@ impl<S: 'static> EffectView<S> {
         self.layered(self.build_base(kit), kit, &|_| None)
     }
 
-    /// `base` under the popover layer (`rune_kit::root`), which also routes the keys of open
-    /// popovers. Always wrapped, so a popover opening does not move the tree under it.
+    /// `base` under the overlay layer (`rune_kit::root`): the overlay registrations (sheets,
+    /// listboxes) and then the popovers, whose keys it also routes. Always wrapped, so an
+    /// overlay opening does not move the tree under it.
     fn layered(&self, base: El, kit: &Kit, at: AtOf<'_>) -> El {
         let mut overlays = Vec::new();
-        if self.status == Status::Running && !self.popovers.is_empty() {
+        if self.status == Status::Running && self.nodes.contains_key(&ROOT) {
             let b = Build {
                 kit,
                 edits: Rc::new(self.edit_versions()),
             };
+            overlays = self.overlays(&b);
             for &id in &self.popovers {
                 if let Some(n) = self.nodes.get(&id) {
                     self.build_popover(n, &b, at, &mut overlays);
@@ -712,7 +752,7 @@ impl<S: 'static> EffectView<S> {
         true
     }
 
-    /// The surface without the popover layer.
+    /// The surface without the overlay layer.
     fn build_base(&self, kit: &Kit) -> El {
         match &self.status {
             Status::Failed(msg) => error_card("The Effect script failed", msg, kit),
@@ -727,6 +767,31 @@ impl<S: 'static> EffectView<S> {
         }
     }
 
+    /// What the overlay registrations (sheets, listboxes) draw above the window, in node order.
+    /// They build outside the tree, since a memoized ancestor would skip them.
+    fn overlays(&self, b: &Build<'_>) -> Vec<El> {
+        let mut ids: Vec<_> = self
+            .nodes
+            .values()
+            .filter(|n| match &n.rec.kind {
+                Kind::Registered { name } => {
+                    self.registry.get(name).is_some_and(|r| r.is_overlay())
+                }
+                _ => false,
+            })
+            .map(|n| n.rec.id)
+            .collect();
+        ids.sort_unstable();
+        let mut layer = Vec::new();
+        for id in ids {
+            let n = &self.nodes[&id];
+            if let Kind::Registered { name } = &n.rec.kind {
+                self.build_registered(n, name, b, Some(&mut layer));
+            }
+        }
+        layer
+    }
+
     /// Rune edits a field's `TextEdit` in place, without a commit, so the memos above a text
     /// input must also change with its text, selection and focus: each input's hash, summed
     /// into every ancestor.
@@ -735,12 +800,10 @@ impl<S: 'static> EffectView<S> {
         let hasher = std::collections::hash_map::RandomState::new();
         for (&id, input) in &self.inputs {
             let h = hasher.hash_one(&input.edit);
-            let mut at = id;
-            while let Some(&p) = self.parents.get(&at) {
-                let v: &mut u64 = out.entry(p).or_default();
-                *v = v.wrapping_add(h);
-                at = p;
-            }
+            self.sum_into_ancestors(&mut out, id, h);
+        }
+        for (&id, local) in &self.locals {
+            self.sum_into_ancestors(&mut out, id, local.stamp());
         }
         // A picture landing changes what a media node shows without a commit, as typing does.
         let epoch = crate::media::epoch();
@@ -755,6 +818,15 @@ impl<S: 'static> EffectView<S> {
             }
         }
         out
+    }
+
+    fn sum_into_ancestors(&self, out: &mut HashMap<NodeId, u64>, id: NodeId, h: u64) {
+        let mut at = id;
+        while let Some(&p) = self.parents.get(&at) {
+            let v: &mut u64 = out.entry(p).or_default();
+            *v = v.wrapping_add(h);
+            at = p;
+        }
     }
 
     fn build(&self, id: NodeId, b: &Build<'_>) -> El {
@@ -831,7 +903,7 @@ impl<S: 'static> EffectView<S> {
                 };
                 apply_style(t, &r.style, kit)
             }
-            Kind::Registered { name } => self.build_registered(n, name, b),
+            Kind::Registered { name } => self.build_registered(n, name, b, None),
             // Commands draw nothing; `children` skips them, but a virtual row may not.
             // Popovers draw in the overlay layer (`layered`).
             Kind::Shortcut | Kind::Menu | Kind::MenuItem | Kind::MenuSeparator | Kind::Popover => {
@@ -932,7 +1004,16 @@ impl<S: 'static> EffectView<S> {
         self.nodes.get(id)
     }
 
-    fn build_registered(&self, n: &Node, name: &str, b: &Build<'_>) -> El {
+    /// Builds registered node `n`. A registration with an overlay builds twice: in the tree
+    /// (`layer` is `None`, its overlay discarded and its children skipped) and for the window's
+    /// layer (`Some`, its element discarded).
+    fn build_registered(
+        &self,
+        n: &Node,
+        name: &str,
+        b: &Build<'_>,
+        layer: Option<&mut Vec<El>>,
+    ) -> El {
         let kit = b.kit;
         let r = &n.rec;
         let Some(reg) = self.registry.get(name) else {
@@ -942,7 +1023,7 @@ impl<S: 'static> EffectView<S> {
             };
             return error_card("Unknown view", &detail, kit);
         };
-        let children = if reg.is_container() {
+        let children = if reg.is_container() && (!reg.is_overlay() || layer.is_some()) {
             self.children(n, b)
         } else {
             Vec::new()
@@ -954,9 +1035,14 @@ impl<S: 'static> EffectView<S> {
             sender: self.events.clone(),
             kit,
             edit: self.inputs.get(&r.id).map(|i| &i.edit),
+            local: self.locals.get(&r.id),
             lens: self.lens,
         };
-        match reg.build(&r.props, &cx, children) {
+        let mut scratch = Vec::new();
+        let in_layer = layer.is_some();
+        let layer = layer.unwrap_or(&mut scratch);
+        match reg.build(&r.props, &cx, children, layer) {
+            Ok(_) if in_layer => col(),
             // A registration that keyed its root keeps that key; otherwise the node's
             // key goes on it, for springs, focus, accessibility and tests.
             Ok(el) if el.key_ref().is_some() => apply_style(el, &r.style, kit),

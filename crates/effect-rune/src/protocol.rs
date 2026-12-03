@@ -356,6 +356,95 @@ pub enum TextAlign {
     End,
 }
 
+/// How a text element breaks lines (`wrap` on text). Text wraps at its container's width by
+/// default; `lines` clamps the wrapped text with an ellipsis, `truncate` makes it one cut line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum TextWrap {
+    /// Break at spaces; a word wider than the line overflows. The default.
+    Word,
+    /// Break at spaces, and inside a word that alone is wider than the line (long URLs, paths,
+    /// hashes), as CSS `overflow-wrap: anywhere`.
+    Anywhere,
+    /// One line; it breaks only at explicit newlines and may overflow.
+    None,
+}
+
+/// The `wrap` prop. On a container: `true` wraps a row's children onto further lines. On text:
+/// a [`TextWrap`], or a boolean (`true` is `"word"`, `false` is `"none"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export)]
+pub enum Wrap {
+    Flag(bool),
+    Text(TextWrap),
+}
+
+/// A Kit palette token: the short names (`bg`, `card`, `text`, `muted`, ...) and every `Palette`
+/// field. This enum is the source of the TypeScript `ColorToken` union and of the decoder
+/// (`style::resolve_color`), whose exhaustive match keeps the two from drifting. Untyped JS may
+/// also use snake_case spellings and `background` / `surface`, which resolve at runtime only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ColorToken {
+    Bg,
+    Card,
+    Text,
+    Muted,
+    Faint,
+    Accent,
+    Border,
+    Danger,
+    Warning,
+    Success,
+    Page,
+    BgBase,
+    BgDeep,
+    Layer01,
+    Layer02,
+    Layer03,
+    Layer04,
+    BgInverse,
+    BgContrast,
+    BgAccent,
+    TextBase,
+    TextMuted,
+    TextFaint,
+    TextInverse,
+    TextContrast,
+    TextAccent,
+    TextStrong,
+    IconBase,
+    IconMuted,
+    IconAccent,
+    BorderMuted,
+    BorderBase,
+    BorderStrong,
+    BorderWeak,
+    SurfaceBase,
+    SurfaceWeak,
+    SurfaceRaised,
+    SurfaceFloat,
+    Hover,
+    Pressed,
+    Scrim,
+    White,
+    Black,
+}
+
+/// A color prop's TypeScript type: a [`ColorToken`] or a hex color (`#rgb`, `#rrggbb`,
+/// `#rrggbbaa`). On the wire it is a plain string, so a token the Rust side does not know is a
+/// warning at runtime, not a decode failure (`style::resolve_color`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export)]
+pub enum ColorProp {
+    Token(ColorToken),
+    Hex(#[ts(type = "`#${string}`")] String),
+}
+
 /// Which axes a container scrolls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
@@ -382,7 +471,7 @@ pub enum Cursor {
 
 /// Typed layout and paint props, named as rune-luau's `@rune/ui` names them (section 4.4).
 ///
-/// Colors are Kit palette tokens (`"text"`, `"muted"`, `"accent"`, `"card"`, any `Palette`
+/// Colors are a [`ColorToken`] (`"text"`, `"muted"`, `"accent"`, `"card"`, any `Palette`
 /// field name) or `"#rrggbb"` / `"#rrggbbaa"`; radii, shadows and fonts take Kit tokens too, so
 /// a theme restyles a TS UI with no TS change.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -412,16 +501,20 @@ pub struct Style {
     pub gap: Option<f32>,
     pub align: Option<Align>,
     pub justify: Option<Justify>,
-    pub wrap: Option<bool>,
+    /// Container: `true` wraps a row's children onto further lines. Text: `"word"` (the default),
+    /// `"anywhere"` or `"none"`.
+    pub wrap: Option<Wrap>,
     /// Makes a container a scroll viewport along these axes.
     pub scroll: Option<Scroll>,
     /// With `scroll`: keep following the end as content grows (a log, a chat).
     pub stick_bottom: Option<bool>,
     // Paint
+    #[ts(as = "Option<ColorProp>")]
     pub fill: Option<String>,
     pub radius: Option<Radius>,
     /// Border width in points; the color is `borderColor`, else Kit's `border_base`.
     pub border: Option<f32>,
+    #[ts(as = "Option<ColorProp>")]
     pub border_color: Option<String>,
     pub shadow: Option<Elevation>,
     pub opacity: Option<f32>,
@@ -440,10 +533,12 @@ pub struct Style {
     pub font: Option<Font>,
     pub size: Option<f32>,
     pub weight: Option<Weight>,
+    #[ts(as = "Option<ColorProp>")]
     pub color: Option<String>,
+    /// Clamps wrapped text to this many lines, ending the last with an ellipsis.
     pub lines: Option<u32>,
     pub text_align: Option<TextAlign>,
-    /// One line, cut with an ellipsis.
+    /// One line, cut with an ellipsis (turns wrapping off).
     pub truncate: Option<bool>,
     /// Lets the user select and copy the text.
     pub selectable: Option<bool>,

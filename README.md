@@ -31,12 +31,22 @@ and install `dist/npm/just-be-effect-rune-<version>.tgz` plus the platform tarba
 (or `--title`, `--size 520x640`, ...). Services are Effects from `@just-be/effect-rune`:
 `RuneHttp`, `RunePrefs` (and a `KeyValueStore` layer), `RuneFiles`, `RuneShell`,
 `RuneClipboard`. An app that needs its own Rust view or host function adds a custom runner with
-`npx effect-rune init --rust` (`effectRune.runner` points `run` at the crate).
+`npx effect-rune init --rust` (`effectRune.runner` points `run` at the crate). Runner order: `--runner`, then the
+`EFFECT_RUNE_RUNNER` env var (an explicit override, so it beats `package.json`), then
+`effectRune.runner`, then the installed platform package.
 
 ```sh
 # in this repo, against the locally built runner:
 cargo build -p effect-rune-runner && cd examples/todo-ts && bun run dev
 ```
+
+### Text and colors
+
+`h.text` wraps at its container's width. `style({ wrap })` is `"word"` (default), `"anywhere"`
+(also breaks inside long URLs, paths and hashes) or `"none"` (one line); `lines: n` clamps with an
+ellipsis and `truncate: true` is one line with an ellipsis. Colors (`color`, `fill`,
+`borderColor`) are Kit tokens (`"text"`, `"muted"`, `"accent"`, `"card"`, `"layer02"`, ...; the
+`ColorToken` type is generated from Rust) or `#rrggbb` hex; an unknown token is a type error.
 
 ### Packaging an app
 
@@ -61,7 +71,7 @@ Packaged apps can post notifications with `RuneNotify` (`post`, `remove`, `permi
 
 ```sh
 mise install && bun install
-cargo run -p feed --release      # or: counter, form, presets, composer, markdown
+cargo run -p feed --release      # or: counter, form, presets, composer, markdown, app-shell
 ```
 
 The TS app (`examples/counter/app.ts`) is plain `effect/ui`, written with the
@@ -101,6 +111,7 @@ of `examples/markdown`.
 | `examples/presets` | App registrations (leaf + container), Kit token styles; lifetime and failure fixtures |
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
 | `examples/composer` | A chat composer: `kit.textArea`, @-mention completion in a caret popover, image and file paste, ⌘↩ to send |
+| `examples/app-shell` | Kit breadth: split view, rich rows in a `virtualList`, tabs, checkbox, settings sheet with segmented, select and a secure field |
 | `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
 | `examples/markdown` | `kit.markdown` (links, code copy, inline diagrams), `kit.mermaid`, `kit.image`; links routed by the model; a 500-message `virtualList`; ⌘F find and comments on selected text |
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload, app menus and shortcuts |

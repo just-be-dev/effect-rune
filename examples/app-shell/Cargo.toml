@@ -1,0 +1,21 @@
+[package]
+name = "app-shell"
+description = "effect-rune kit breadth demo: sidebar of rich rows, main pane with tabs, inspector, and a settings sheet, all from the Kit vocabulary."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+effect-rune.workspace = true
+effect-rune-js.workspace = true
+rune.workspace = true
+
+[dev-dependencies]
+effect-rune-js = { workspace = true, features = ["testing"] }
+
+[build-dependencies]
+effect-rune-build.workspace = true
+
+[lints]
+workspace = true

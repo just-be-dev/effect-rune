@@ -241,3 +241,23 @@ describe("defineRuneView", () => {
     await close()
   })
 })
+
+// Types only (checked by `tsc`, `bun run check`): colors are Kit tokens or hex, and `wrap` is a
+// flag or a text mode. An unknown token is a compile error.
+import type { Style } from "../src/protocol/index.ts"
+describe("Style types", () => {
+  test("colors and wrap", () => {
+    const ok: Array<Style> = [
+      { color: "muted", fill: "layer02", borderColor: "#ff00aa", wrap: "anywhere" },
+      { wrap: true },
+      { wrap: "none", lines: 2 }
+    ]
+    // @ts-expect-error "fg" is not a Kit token
+    const bad: Style = { color: "fg" }
+    // @ts-expect-error "rgb(...)" is not accepted
+    const rgb: Style = { fill: "rgb(1,2,3)" }
+    // @ts-expect-error unknown wrap mode
+    const mode: Style = { wrap: "char" }
+    expect(ok.length + [bad, rgb, mode].length).toBe(6)
+  })
+})
