@@ -14,7 +14,7 @@ import { queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello, Kind, LiveBinding, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
 /** The current protocol version. Must match `effect_rune::PROTOCOL_VERSION`. */
-export const PROTOCOL_VERSION = 6
+export const PROTOCOL_VERSION = 7
 
 /** This package's version, sent in the `Hello`. */
 export const ADAPTER_VERSION = "0.0.0"

@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 /// Bumped on any change to these types. A host that receives a [`Hello`] with another version
 /// renders an error card naming both instead of applying commits it may misread.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// A node allocated by the adapter. `0` is the surface's root.
 pub type NodeId = u32;

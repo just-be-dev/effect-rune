@@ -65,12 +65,16 @@ pub struct MarkdownProps {
     /// The type scale (`regular` by default).
     pub size: Option<TextSize>,
     /// Body text color: a color token (`"text"`, `"muted"`, a Palette field) or `#hex`.
+    #[ts(as = "Option<crate::protocol::ColorProp>")]
     pub color: Option<String>,
     /// Secondary text (level 4+ headings, quote text) color.
+    #[ts(as = "Option<crate::protocol::ColorProp>")]
     pub muted_color: Option<String>,
     /// Link color (its underline follows at 40%).
+    #[ts(as = "Option<crate::protocol::ColorProp>")]
     pub link_color: Option<String>,
     /// Heading color, all levels.
+    #[ts(as = "Option<crate::protocol::ColorProp>")]
     pub heading_color: Option<String>,
     /// People can select and copy the text, as one selection across blocks (default true).
     pub selectable: Option<bool>,

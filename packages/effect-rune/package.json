@@ -1,6 +1,6 @@
 {
   "name": "@just-be/effect-rune",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Render Effect UI components natively with Rune.",
   "license": "MIT",
   "repository": {

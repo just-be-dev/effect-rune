@@ -1510,6 +1510,32 @@ runs and (MSI) uninstalls in the `check` jobs, and installs and runs on a fresh 
   `unsupported`); SVG and raster images decode through Rune (`resvg`, `image`); remote images
   on web use the browser's fetch.
 
+### 0.3.0 (release candidate)
+
+0.3.0 gathers six feature branches; workspace and npm versions are `0.3.0`, protocol **v7**
+(the adapter and host must match exactly: `EffectView::hello` fails the surface otherwise).
+
+- **Commands** (4.8): `h.menu`, `h.menuItem`, `h.menuSeparator`, `h.shortcut` with typed chords.
+- **Editor** (4.5): `kit.textArea` (grows, `submitKeys`, `selection`, `paste`, `drop`),
+  `h.popover` (anchor, caret, keys), `RuneCommand.setSelection` / `insertText`.
+- **Rich text** (rich text as built): `kit.markdown`, `kit.mermaid`, `kit.image` with typed
+  `link`, `copy`, `imageError`, `load`, `error` events. Markdown's `color`, `mutedColor`,
+  `linkColor`, `headingColor` are typed `ColorProp` (a `ColorToken` or `#hex`), as style
+  colors are.
+- **Text ranges** (4.9): `h.text.selectable()`, `highlights`, `selection`, `highlightPress`,
+  markdown `find`, `h.popover.selection()` / `.highlight(id)`, `RuneCommand.scrollToHighlight`.
+- **Text wrapping**: text wraps at its container's width by default (`wrap: "word"`;
+  `"anywhere"`, `"none"`, or a boolean); typed `ColorToken`; the runner's environment beats
+  `package.json`. Markdown and `kit.textArea` wrap inside their own widgets; `kit.listRow`
+  keeps one cut line per label (`tests/together.rs` checks all three).
+- **Kit breadth**: `kit.listRow`, `kit.checkbox`, `kit.segmented`, `kit.tabs`, `kit.select`,
+  `kit.sheet`, `kit.splitView`, secure `kit.textField`, typed `IconName`; stateful
+  registrations (`Registration::stateful`, Rust-side open and pane state).
+- **One overlay layer**: overlay registrations (sheets, listboxes) and popovers share one
+  `rune_kit::root` above the window, sheets first, then popovers in node order.
+- **Host streams** (5.1): `HostFunctions::add_stream` / `add_stream_blocking` with a
+  `StreamSink`, `RuneHostFn.stream` on the TS side, `RuneSocket.lines` / `json` in the runner.
+
 ### Risks
 
 1. **Effect UI is new and marked unstable.** It ships in core since Effect 4.2 (`effect/ui`),
