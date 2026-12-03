@@ -1,0 +1,4 @@
+[
+  { "t": 1.0, "type": "click", "key": "note-architecture" },
+  { "t": 1.4, "type": "key", "name": "2", "mods": "cmd" }
+]

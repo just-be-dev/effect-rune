@@ -1,0 +1,4 @@
+[
+  { "t": 1.0, "type": "click", "key": "note-reading" },
+  { "t": 1.6, "type": "click", "key": "delete" }
+]

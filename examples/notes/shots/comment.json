@@ -1,0 +1,4 @@
+[
+  { "t": 1.0, "type": "click", "key": "note-welcome" },
+  { "t": 1.6, "type": "drag", "x": 610, "y": 151, "dx": 150, "dur": 0.3 }
+]

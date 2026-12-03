@@ -1,0 +1,5 @@
+[
+  { "t": 1.0, "type": "click", "key": "note-architecture" },
+  { "t": 1.5, "type": "click", "key": "comment-c-architecture-1" },
+  { "t": 2.3, "type": "click", "key": "delete" }
+]

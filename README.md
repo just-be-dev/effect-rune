@@ -122,6 +122,7 @@ of `examples/markdown`.
 | `examples/app-shell` | Kit breadth: split view, rich rows in a `virtualList`, tabs, checkbox, settings sheet with segmented, select and a secure field |
 | `examples/feed` | Host functions (fetch) and a host stream (live stories), `virtualList`, Kit list, enter/exit motion, `Live` values |
 | `examples/markdown` | `kit.markdown` (links, code copy, inline diagrams), `kit.mermaid`, `kit.image`; links routed by the model; a 500-message `virtualList`; ⌘F find and comments on selected text |
+| `examples/notes` | TS only, run by the runner: a Markdown notes app. `splitView` with a `listRow` sidebar and a comments inspector, `textArea` editor beside a `markdown` preview (mermaid, images, links), ⌘F find, comments on selected text (selection and highlight popovers), menu bar, delete `sheet`, notes persisted with `RuneFiles` |
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload, app menus and shortcuts |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
 | `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |

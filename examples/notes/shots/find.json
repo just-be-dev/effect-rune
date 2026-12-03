@@ -1,0 +1,7 @@
+[
+  { "t": 1.0, "type": "click", "key": "note-long-read" },
+  { "t": 1.5, "type": "click", "key": "find" },
+  { "t": 1.9, "type": "type", "text": "effect", "every": 0.05 },
+  { "t": 2.6, "type": "key", "name": "Enter" },
+  { "t": 2.9, "type": "key", "name": "Enter" }
+]

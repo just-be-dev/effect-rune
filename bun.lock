@@ -70,6 +70,18 @@
         "typescript": "7.0.2",
       },
     },
+    "examples/notes": {
+      "name": "@effect-rune-examples/notes",
+      "version": "0.1.0",
+      "dependencies": {
+        "@just-be/effect-rune": "workspace:*",
+        "effect": "4.2.0",
+      },
+      "devDependencies": {
+        "@types/bun": "1.3.14",
+        "typescript": "7.0.2",
+      },
+    },
     "examples/presets": {
       "name": "@effect-rune-examples/presets",
       "dependencies": {
@@ -95,7 +107,7 @@
     },
     "packages/effect-rune": {
       "name": "@just-be/effect-rune",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "bin": {
         "effect-rune": "./cli/main.js",
       },
@@ -125,6 +137,8 @@
     "@effect-rune-examples/form": ["@effect-rune-examples/form@workspace:examples/form"],
 
     "@effect-rune-examples/markdown": ["@effect-rune-examples/markdown@workspace:examples/markdown"],
+
+    "@effect-rune-examples/notes": ["@effect-rune-examples/notes@workspace:examples/notes"],
 
     "@effect-rune-examples/presets": ["@effect-rune-examples/presets@workspace:examples/presets"],
 
