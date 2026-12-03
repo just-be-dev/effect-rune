@@ -666,6 +666,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "composer"
+version = "0.2.0"
+dependencies = [
+ "effect-rune",
+ "effect-rune-build",
+ "effect-rune-js",
+ "rune",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -873,6 +883,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 name = "effect-rune"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "rune",
  "rune-kit",
  "serde",

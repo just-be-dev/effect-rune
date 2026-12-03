@@ -14,7 +14,7 @@ import { queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello, Kind, LiveBinding, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
 /** The current protocol version. Must match `effect_rune::PROTOCOL_VERSION`. */
-export const PROTOCOL_VERSION = 4
+export const PROTOCOL_VERSION = 5
 
 /** This package's version, sent in the `Hello`. */
 export const ADAPTER_VERSION = "0.0.0"
@@ -36,13 +36,14 @@ const layoutKinds: Readonly<Record<string, Kind>> = {
   shortcut: { _tag: "Shortcut" },
   menu: { _tag: "Menu" },
   menuItem: { _tag: "MenuItem" },
-  menuSeparator: { _tag: "MenuSeparator" }
+  menuSeparator: { _tag: "MenuSeparator" },
+  popover: { _tag: "Popover" }
 }
 
 /** Kinds whose record carries `props`. */
 const takesProps = (kind: Kind) =>
   kind._tag === "Registered" || kind._tag === "VirtualList" || kind._tag === "Shortcut" ||
-  kind._tag === "Menu" || kind._tag === "MenuItem"
+  kind._tag === "Menu" || kind._tag === "MenuItem" || kind._tag === "Popover"
 
 /**
  * The `Motion` a flush's `$.viewTransition(types)` asks for (section 4.7): `"instant"` lands it

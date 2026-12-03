@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 /// Bumped on any change to these types. A host that receives a [`Hello`] with another version
 /// renders an error card naming both instead of applying commits it may misread.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// A node allocated by the adapter. `0` is the surface's root.
 pub type NodeId = u32;
@@ -70,6 +70,26 @@ pub enum Request {
     ScrollCenter { node: NodeId },
     /// Scrolls the node's viewport (the node itself, or the one containing it) to its end.
     ScrollToBottom { node: NodeId },
+    /// Selects `anchor..focus` in a text input (a caret when they are equal). Offsets are UTF-16
+    /// code units, as JS strings count them (section 4.5).
+    SetSelection {
+        node: NodeId,
+        anchor: u32,
+        focus: u32,
+    },
+    /// Replaces `from..to` (UTF-16 code units; the selection when absent) in a text input with
+    /// `text` and puts the caret after it, as one undoable edit: an @-mention completing. The
+    /// input then sends `change` and `selection` as typing would.
+    InsertText {
+        node: NodeId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        from: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        to: Option<u32>,
+    },
 }
 
 /// What a node is.
@@ -104,6 +124,10 @@ pub enum Kind {
     MenuItem,
     /// A separator line between menu items.
     MenuSeparator,
+    /// A surface anchored to an element or a text input's caret, above the window while it is
+    /// mounted (section 4.5). Built in the window's overlay layer, not in place. `props` are
+    /// [`PopoverProps`](crate::popover::PopoverProps).
+    Popover,
 }
 
 impl Kind {

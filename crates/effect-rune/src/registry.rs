@@ -58,6 +58,25 @@ impl<'a, S: 'static> TextState<'a, S> {
         let (lens, node) = (self.lens, self.node);
         move |s: &mut S, tx: &mut Tx| lens(s).text_changed(node, tx)
     }
+
+    /// Types a line break at the caret, as an edit JS hears (`change`, `selection`): a
+    /// multi-line editor's `on_submit`, which Rune calls for plain Return in a paragraph.
+    pub fn on_newline(&self) -> impl Fn(&mut S, &mut Tx) + Copy + 'static {
+        let (lens, node) = (self.lens, self.node);
+        move |s: &mut S, tx: &mut Tx| {
+            let view = lens(s);
+            view.edit_mut(node).insert("\n");
+            view.text_changed(node, tx);
+            view.selection_changed(node, tx);
+        }
+    }
+
+    /// The handler for "the caret or selection moved" (`on_input_selection`): sends
+    /// `selection` with UTF-16 offsets, when JS listens and it changed since the last one.
+    pub fn on_selection(&self) -> impl Fn(&mut S, &mut Tx) + Copy + 'static {
+        let (lens, node) = (self.lens, self.node);
+        move |s: &mut S, tx: &mut Tx| lens(s).selection_changed(node, tx)
+    }
 }
 
 /// A native view JS can render by name. Built-in Kit controls and an app's own views use the

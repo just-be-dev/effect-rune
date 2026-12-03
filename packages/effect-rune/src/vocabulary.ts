@@ -15,16 +15,22 @@ import type { Chords, PlatformChords } from "./chord.ts"
 import * as Schema from "effect/Schema"
 import type {
   ButtonProps,
+  DropEvent,
   ErrorCardProps,
   ListProps,
   LiveBinding,
   LiveProp,
   MenuRole,
+  PasteEvent,
+  PopoverKey,
+  PopoverPlacement,
   ShortcutScope,
   SliderProps,
   SpringSpec,
   Style,
+  TextAreaProps,
   TextFieldProps,
+  TextSelection,
   ToggleProps
 } from "./protocol/index.ts"
 
@@ -133,6 +139,14 @@ export interface Kit<Msg> {
   readonly slider: Control<Msg, SliderProps, { change: number }>
   /** A text field. Its `value` is controlled: answer each `change` by setting it (section 4.3). */
   readonly textField: Control<Msg, TextFieldProps, { change: string; submit: undefined }>
+  /**
+   * A multi-line editor (section 4.5): grows from `rows` to `maxRows` lines, then scrolls. Its
+   * `value` is controlled like a text field's. Return types a newline; `submit` is sent on ⌘↩
+   * (Ctrl+Enter off macOS) or `submitKeys`. `selection` carries the caret and selection in
+   * UTF-16 code units (`value.slice(anchor, focus)`); `paste` an image (base64 PNG) or copied
+   * files, while a text paste just edits; `drop` files dropped on it.
+   */
+  readonly textArea: Control<Msg, TextAreaProps, TextAreaEvents>
   /** The card failures show: a component's fallback can render one. */
   readonly errorCard: Control<Msg, ErrorCardProps, {}>
   /**
@@ -231,6 +245,60 @@ export class MenuItem<Msg> extends View.ElementBuilder<Msg, never, { select: und
   }
 }
 
+/** What `kit.textArea` sends. */
+export interface TextAreaEvents {
+  readonly change: string
+  readonly selection: TextSelection
+  readonly submit: undefined
+  readonly focus: undefined
+  readonly blur: undefined
+  readonly paste: PasteEvent
+  readonly drop: DropEvent
+}
+
+/**
+ * `h.popover` (section 4.5): its children on a raised surface that hangs from the element keyed
+ * `anchor`, or with `.caret()` from the caret of the text input there, following it. It sits
+ * above the window (outside its parent's layout), flips to the other side at a window edge, and
+ * is open while it is mounted. While focus is inside `anchor`, a popover listening to `key`
+ * gets ↑ ↓ ↩ ⇥ and Esc (unmodified) before the focused field; letters still type.
+ *
+ * ```ts
+ * h.popover.anchor("composer").caret().on("key", k => Message.MentionKey({ key: k })).children(...)
+ * ```
+ */
+export class Popover<Msg> extends View.ContainerBuilder<Msg, never, { key: PopoverKey }, RuneNode> {
+  /** The Rune key (`.key(..)`) of the element it hangs from. */
+  anchor(key: string): this {
+    return this.prop("anchor", key)
+  }
+  /** Hang from the caret of the focused text input at or inside the anchor. */
+  caret(caret = true): this {
+    return this.prop("caret", caret)
+  }
+  /** Which side and end of the anchor (`"bottomStart"` by default). */
+  placement(placement: PopoverPlacement): this {
+    return this.prop("placement", placement)
+  }
+  /** Points between the anchor and the surface (4 by default). */
+  gap(points: number): this {
+    return this.prop("gap", points)
+  }
+  width(points: number): this {
+    return this.prop("width", points)
+  }
+  /** Draw the children without Kit's raised surface. */
+  bare(bare = true): this {
+    return this.prop("bare", bare)
+  }
+  style(style: Style): this {
+    return withStyle(this, style)
+  }
+  override key(key: string): this {
+    return super.key(key).prop("key", key)
+  }
+}
+
 type Tags<Msg> = {
   readonly row: View.Shorthand<Layout<Msg>>
   readonly col: View.Shorthand<Layout<Msg>>
@@ -243,6 +311,7 @@ type Tags<Msg> = {
   readonly menu: View.Shorthand<Menu<Msg>>
   readonly menuItem: MenuItem<Msg>
   readonly menuSeparator: View.ElementBuilder<Msg, never, {}, RuneNode>
+  readonly popover: View.Shorthand<Popover<Msg>>
 }
 
 export interface Elements extends View.Elements {
@@ -259,6 +328,7 @@ const kit: Kit<never> = {
     TextFieldProps,
     { change: string; submit: undefined }
   >,
+  textArea: new ControlBuilder("kit.textArea") as Control<never, TextAreaProps, TextAreaEvents>,
   errorCard: new ControlBuilder("kit.errorCard") as Control<never, ErrorCardProps, {}>,
   list: new ControlBuilder("kit.list") as Control<never, ListProps, { select: number; change: string }>
 }
@@ -278,7 +348,8 @@ export const vocabulary: View.Vocabulary<Elements> = {
     shortcut: new Shortcut("shortcut"),
     menu: View.shorthand(new Menu("menu")),
     menuItem: new MenuItem("menuItem"),
-    menuSeparator: new View.ElementBuilder("menuSeparator")
+    menuSeparator: new View.ElementBuilder("menuSeparator"),
+    popover: View.shorthand(new Popover("popover"))
   },
   textParents: ["text"]
 }

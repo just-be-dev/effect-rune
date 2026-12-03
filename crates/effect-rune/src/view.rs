@@ -2,7 +2,7 @@
 //! `El`s with one `rune::memo` per node.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,13 +17,16 @@ use crate::commands::{
     Binding, MenuItemProps, MenuProps, MenuRole, ShortcutProps, ShortcutScope, keybind,
 };
 use crate::events::EventSender;
+use crate::kit::TextSelection;
 use crate::live::Lives;
 use crate::motion::{apply_motion, spring};
+use crate::popover::{PopoverKey, PopoverProps, caret_key};
 use crate::protocol::{
     Commit, EventId, Hello, Kind, Motion, NodeId, NodeRecord, PROTOCOL_VERSION, ROOT, Request,
 };
 use crate::registry::{NodeCx, Registry};
 use crate::style::{apply_style, apply_text};
+use crate::utf16::{to_byte, to_utf16};
 use crate::{HOLD_FRAME, Outbound};
 
 /// Where a surface is in its life.
@@ -42,7 +45,20 @@ struct Input {
     edit: TextEdit,
     /// Bumped per edit sent to JS; a commit's `rev` below it is stale for the text.
     rev: u32,
+    /// The selection last sent as `selection`.
+    sent: Option<TextSelection>,
 }
+
+/// `edit`'s selection in UTF-16 code units.
+fn selection_of(edit: &TextEdit) -> TextSelection {
+    TextSelection {
+        anchor: to_utf16(&edit.text, edit.anchor),
+        focus: to_utf16(&edit.text, edit.focus),
+    }
+}
+
+/// Where a caret-anchored popover's anchor is: `Cx::caret` in a view, nothing in a bare build.
+type CaretOf<'a> = &'a dyn Fn(&str) -> Option<[f32; 4]>;
 
 struct Node {
     rec: NodeRecord,
@@ -113,6 +129,8 @@ pub struct EffectView<S> {
     pickable: HashSet<NodeId>,
     menus: Vec<MenuSpec>,
     menu_bar: Option<MenuBarSink<S>>,
+    /// Mounted popovers, drawn in the overlay layer rather than in place.
+    popovers: BTreeSet<NodeId>,
 }
 
 impl<S: 'static> EffectView<S> {
@@ -141,6 +159,7 @@ impl<S: 'static> EffectView<S> {
             pickable: HashSet::new(),
             menus: Vec::new(),
             menu_bar: None,
+            popovers: BTreeSet::new(),
         }
     }
 
@@ -187,6 +206,7 @@ impl<S: 'static> EffectView<S> {
         self.stamp += 1;
         self.last_seq = 0;
         self.commands.clear();
+        self.popovers.clear();
         self.refresh_commands();
     }
 
@@ -264,6 +284,32 @@ impl<S: 'static> EffectView<S> {
         tx.hold_frame(HOLD_FRAME);
     }
 
+    /// The caret or selection of input node `id` moved: send `selection` (UTF-16 offsets) if JS
+    /// listens and it differs from the last one sent. It does not hold the frame: nothing
+    /// waits on the reply as a `change` does.
+    pub fn selection_changed(&mut self, id: NodeId, _tx: &mut Tx) {
+        let listens = self
+            .nodes
+            .get(&id)
+            .is_some_and(|n| n.on.iter().any(|e| e == "selection"));
+        let (true, Some(events), Some(input)) = (listens, &self.events, self.inputs.get_mut(&id))
+        else {
+            return;
+        };
+        let sel = selection_of(&input.edit);
+        if input.sent == Some(sel) {
+            return;
+        }
+        input.sent = Some(sel);
+        let payload = serde_json::to_value(sel).unwrap_or_default();
+        let event = events.send(id, "selection", payload);
+        if self.typing.len() > 1024 {
+            self.typing.clear();
+        }
+        // A reply lands at once, as a reply to typing does.
+        self.typing.insert(event);
+    }
+
     /// Installs where events go. The runtime's first `update` calls this.
     pub fn connect(&mut self, events: EventSender) {
         self.events = Some(events);
@@ -328,6 +374,7 @@ impl<S: 'static> EffectView<S> {
         let mut commands_changed = false;
         for id in &c.drop {
             commands_changed |= self.commands.remove(id);
+            self.popovers.remove(id);
             self.nodes.remove(id);
             self.parents.remove(id);
             self.inputs.remove(id);
@@ -343,6 +390,11 @@ impl<S: 'static> EffectView<S> {
             };
             let on: Arc<[String]> = rec.on.clone().into();
             changed.push(rec.id);
+            if rec.kind == Kind::Popover {
+                self.popovers.insert(rec.id);
+            } else {
+                self.popovers.remove(&rec.id);
+            }
             if rec.kind.is_command() {
                 self.commands.insert(rec.id);
                 commands_changed = true;
@@ -425,7 +477,7 @@ impl<S: 'static> EffectView<S> {
     }
 
     /// Carries out one request through `tx`. Requests for nodes not in the tree are dropped.
-    fn request(&self, r: &Request, tx: &mut Tx) {
+    fn request(&mut self, r: &Request, tx: &mut Tx) {
         let key = |node: &NodeId| self.nodes.get(node).map(|n| n.key.to_string());
         match r {
             Request::Focus { node, ring } => {
@@ -449,7 +501,44 @@ impl<S: 'static> EffectView<S> {
                     tx.scroll_to_bottom(k);
                 }
             }
+            Request::SetSelection {
+                node,
+                anchor,
+                focus,
+            } => {
+                let Some(input) = self.live_input(*node) else {
+                    return;
+                };
+                let (a, f) = (to_byte(&input.text, *anchor), to_byte(&input.text, *focus));
+                input.set_selection(a, f);
+                self.selection_changed(*node, tx);
+            }
+            Request::InsertText {
+                node,
+                text,
+                from,
+                to,
+            } => {
+                let Some(input) = self.live_input(*node) else {
+                    return;
+                };
+                let (start, end) = input.range();
+                let from = from.map_or(start, |u| to_byte(&input.text, u));
+                let to = to.map_or(end, |u| to_byte(&input.text, u));
+                input.set_selection(from.min(to), from.max(to));
+                input.insert(text);
+                self.text_changed(*node, tx);
+                self.selection_changed(*node, tx);
+            }
         }
+    }
+
+    /// The `TextEdit` of input node `id`, when it is in the tree.
+    fn live_input(&mut self, id: NodeId) -> Option<&mut TextEdit> {
+        if !self.nodes.contains_key(&id) {
+            return None;
+        }
+        self.inputs.get_mut(&id).map(|i| &mut i.edit)
     }
 
     /// Builds the surface. Call it from the app's view function.
@@ -459,24 +548,118 @@ impl<S: 'static> EffectView<S> {
     /// the screen edges. Desktop windows have none.
     pub fn view(&self, cx: &mut Cx<S>) -> El {
         let kit = (self.theme)(cx.system_dark());
-        let root = self.build_root(&kit);
+        let root = self.build_base(&kit);
         let [t, r, b, l] = cx.safe_area();
-        if t == 0.0 && r == 0.0 && b == 0.0 && l == 0.0 {
-            return root;
-        }
-        col()
-            .w_full()
-            .h_full()
-            .fill(kit.c.page)
-            .pt(t)
-            .pr(r)
-            .pb(b)
-            .pl(l)
-            .children([root])
+        let root = if t == 0.0 && r == 0.0 && b == 0.0 && l == 0.0 {
+            root
+        } else {
+            col()
+                .w_full()
+                .h_full()
+                .fill(kit.c.page)
+                .pt(t)
+                .pr(r)
+                .pb(b)
+                .pl(l)
+                .children([root])
+        };
+        let caret = |key: &str| cx.caret(key);
+        self.layered(root, &kit, &caret)
     }
 
     /// [`view`](Self::view) with a given `Kit`, for tests and apps that theme per window.
+    /// Caret-anchored popovers hang from their element here.
     pub fn build_root(&self, kit: &Kit) -> El {
+        self.layered(self.build_base(kit), kit, &|_| None)
+    }
+
+    /// `base` under the popover layer (`rune_kit::root`), which also routes the keys of open
+    /// popovers. Always wrapped, so a popover opening does not move the tree under it.
+    fn layered(&self, base: El, kit: &Kit, caret: CaretOf<'_>) -> El {
+        let mut overlays = Vec::new();
+        if self.status == Status::Running && !self.popovers.is_empty() {
+            let b = Build {
+                kit,
+                edits: Rc::new(self.edit_versions()),
+            };
+            for &id in &self.popovers {
+                if let Some(n) = self.nodes.get(&id) {
+                    self.build_popover(n, &b, caret, &mut overlays);
+                }
+            }
+        }
+        let root = rune_kit::root(base, overlays);
+        let keyed = self
+            .popovers
+            .iter()
+            .filter_map(|id| self.nodes.get(id))
+            .any(|n| n.on.iter().any(|e| e == "key"));
+        if !keyed {
+            return root;
+        }
+        let lens = self.lens;
+        root.on_key_preview(move |s: &mut S, ev, tx| lens(s).popover_key(ev, tx))
+    }
+
+    /// Popover `n`: its children on a raised surface anchored to its anchor element or that
+    /// element's caret, pushed into `out` (after the caret's anchor element when it has one).
+    fn build_popover(&self, n: &Node, b: &Build<'_>, caret: CaretOf<'_>, out: &mut Vec<El>) {
+        let kit = b.kit;
+        let p: PopoverProps = Self::props(n);
+        let mut content = apply_style(col(), &n.rec.style, kit).children(self.children(n, b));
+        if let Some(w) = p.width {
+            content = content.w(w);
+        }
+        let surface = if p.bare == Some(true) {
+            content
+        } else {
+            rune_kit::popover::raised(kit, content, kit.radius.md)
+        };
+        let surface = self
+            .lives
+            .bind(apply_motion(surface, &n.rec.style), &n.rec.live);
+        let mut anchor = p.anchor.clone();
+        if p.caret == Some(true)
+            && let Some([x, y, w, h]) = caret(&p.anchor)
+        {
+            anchor = caret_key(&n.key);
+            out.push(
+                rune::el()
+                    .key(anchor.clone())
+                    .absolute(x, y)
+                    .size(w.max(1.0), h.max(1.0)),
+            );
+        }
+        let placement = p.placement.unwrap_or_default().into();
+        out.push(rune_kit::popover::anchored(
+            kit,
+            surface.key(n.key.to_string()),
+            &anchor,
+            placement,
+            p.gap.unwrap_or(4.0),
+        ));
+    }
+
+    /// The window's key preview while a popover listens to `key`: ↑ ↓ ↩ ⇥ Esc, unmodified,
+    /// go to the first such popover whose anchor holds the focus, before the focused field.
+    fn popover_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let Some(k) = PopoverKey::of(ev) else {
+            return false;
+        };
+        let hit = self.popovers.iter().copied().find(|id| {
+            self.nodes.get(id).is_some_and(|n| {
+                n.on.iter().any(|e| e == "key")
+                    && tx.focus_within(&Self::props::<PopoverProps>(n).anchor)
+            })
+        });
+        let Some(id) = hit else { return false };
+        let payload = serde_json::to_value(k).unwrap_or_default();
+        self.send(id, "key", payload, tx);
+        true
+    }
+
+    /// The surface without the popover layer.
+    fn build_base(&self, kit: &Kit) -> El {
         match &self.status {
             Status::Failed(msg) => error_card("The Effect script failed", msg, kit),
             _ if self.nodes.contains_key(&ROOT) => {
@@ -529,7 +712,7 @@ impl<S: 'static> EffectView<S> {
         n.rec
             .children
             .iter()
-            .filter(|c| !self.commands.contains(c))
+            .filter(|c| !self.commands.contains(c) && !self.popovers.contains(c))
             .map(|&c| self.build(c, b))
             .collect()
     }
@@ -577,7 +760,10 @@ impl<S: 'static> EffectView<S> {
             }
             Kind::Registered { name } => self.build_registered(n, name, b),
             // Commands draw nothing; `children` skips them, but a virtual row may not.
-            Kind::Shortcut | Kind::Menu | Kind::MenuItem | Kind::MenuSeparator => rune::el(),
+            // Popovers draw in the overlay layer (`layered`).
+            Kind::Shortcut | Kind::Menu | Kind::MenuItem | Kind::MenuSeparator | Kind::Popover => {
+                rune::el()
+            }
         }
     }
 

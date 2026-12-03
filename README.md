@@ -61,7 +61,7 @@ Packaged apps can post notifications with `RuneNotify` (`post`, `remove`, `permi
 
 ```sh
 mise install && bun install
-cargo run -p feed --release      # or: counter, form, presets
+cargo run -p feed --release      # or: counter, form, presets, composer
 ```
 
 The TS app (`examples/counter/app.ts`) is plain `effect/ui`, written with the
@@ -71,6 +71,14 @@ its own thread; Rune draws it natively.
 App menus and keyboard shortcuts are elements too: `h.menu`, `h.menuItem`, `h.menuSeparator` and
 `h.shortcut`, with typed chords (`"mod+shift+f"`: ⌘ on macOS, Ctrl elsewhere). See
 docs/DESIGN.md section 4.8.
+
+`h.kit.textArea` is a multi-line editor: it grows from `rows` to `maxRows` lines, Return types a
+newline and ⌘↩ (or `submitKeys`) sends `submit`; it reports the caret and selection (`selection`,
+UTF-16 offsets as JS strings count them), image pastes (`paste`, base64 PNG), copied and dropped
+files. `RuneCommand.setSelection` and `RuneCommand.insertText` edit it from `update`.
+`h.popover` floats its children by an element or a text input's caret and can take ↑ ↓ ↩ ⇥ Esc
+from the focused field: an @-mention list. See docs/DESIGN.md section 4.5 and
+`examples/composer`.
 
 | Path | What |
 | --- | --- |
@@ -84,6 +92,7 @@ docs/DESIGN.md section 4.8.
 | `examples/counter-ios` | The counter as an iOS app: `staticlib` crate + Xcode project (`ios/`) with an XCUITest |
 | `examples/presets` | App registrations (leaf + container), Kit token styles; lifetime and failure fixtures |
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
+| `examples/composer` | A chat composer: `kit.textArea`, @-mention completion in a caret popover, image and file paste, ⌘↩ to send |
 | `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload, app menus and shortcuts |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |

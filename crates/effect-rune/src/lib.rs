@@ -14,9 +14,11 @@ mod events;
 pub mod kit;
 mod live;
 pub mod motion;
+pub mod popover;
 pub mod protocol;
 mod registry;
 mod style;
+pub mod utf16;
 mod view;
 
 pub use events::{Emit, EventSender};

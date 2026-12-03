@@ -6,4 +6,4 @@
  * addressed by id; the host turns them into their Rune keys. A request for a node the host does
  * not have is dropped.
  */
-export type Request = { "_tag": "Focus", node: number, ring: boolean, } | { "_tag": "Blur" } | { "_tag": "ScrollIntoView", node: number, } | { "_tag": "ScrollCenter", node: number, } | { "_tag": "ScrollToBottom", node: number, };
+export type Request = { "_tag": "Focus", node: number, ring: boolean, } | { "_tag": "Blur" } | { "_tag": "ScrollIntoView", node: number, } | { "_tag": "ScrollCenter", node: number, } | { "_tag": "ScrollToBottom", node: number, } | { "_tag": "SetSelection", node: number, anchor: number, focus: number, } | { "_tag": "InsertText", node: number, text: string, from?: number, to?: number, };

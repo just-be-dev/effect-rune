@@ -9,6 +9,9 @@
  * // view:   h.kit.textField.ref(Name)
  * // update: $.run(RuneCommand.focus(Name, () => Message.Focused()))
  * ```
+ *
+ * `setSelection` and `insertText` edit a text input's selection and text in place (an
+ * @-mention completing); offsets are UTF-16 code units, as JS strings count them.
  */
 import { Command, Renderer } from "effect/ui"
 import * as Context from "effect/Context"
@@ -109,6 +112,43 @@ export const ScrollToBottom: Command.Factory<{ readonly ref: Renderer.Ref<any> }
   ({ ref }) => found(ref, node => ({ _tag: "ScrollToBottom", node: node.id }))
 )
 
+/** The Command behind `setSelection`. */
+export const SetSelection: Command.Factory<
+  { readonly ref: Renderer.Ref<any>; readonly anchor: number; readonly focus: number },
+  Found
+> = Command.make(
+  "RuneCommand.setSelection",
+  onCommitOptions({ ref: Renderer.Ref, anchor: Schema.Number, focus: Schema.Number }),
+  ({ anchor, focus, ref }) => found(ref, node => ({ _tag: "SetSelection", node: node.id, anchor, focus }))
+)
+
+/** The Command behind `insertText`. */
+export const InsertText: Command.Factory<
+  {
+    readonly ref: Renderer.Ref<any>
+    readonly text: string
+    readonly from?: number | undefined
+    readonly to?: number | undefined
+  },
+  Found
+> = Command.make(
+  "RuneCommand.insertText",
+  onCommitOptions({
+    ref: Renderer.Ref,
+    text: Schema.String,
+    from: Schema.optional(Schema.Number),
+    to: Schema.optional(Schema.Number)
+  }),
+  ({ from, ref, text, to }) =>
+    found(ref, node => ({
+      _tag: "InsertText",
+      node: node.id,
+      text,
+      ...(from === undefined ? {} : { from }),
+      ...(to === undefined ? {} : { to })
+    }))
+)
+
 /**
  * Focuses the node `ref` names (a text field, a button), and sends `f`'s message. `ring` shows
  * the keyboard focus ring, as focus by Tab does.
@@ -133,3 +173,25 @@ export const scrollIntoView = <Msg>(
 /** Scrolls the scroll container `ref` names to its end. */
 export const scrollToBottom = <Msg>(ref: Renderer.Ref<RuneNode>, f: (result: Found) => Msg) =>
   Command.map(ScrollToBottom.make({ ref }), f)
+
+/**
+ * Selects `anchor..focus` (UTF-16 code units; a caret when equal) in the text input `ref` names.
+ * The input sends `selection` if it listens.
+ */
+export const setSelection = <Msg>(
+  ref: Renderer.Ref<RuneNode>,
+  selection: { readonly anchor: number; readonly focus: number },
+  f: (result: Found) => Msg
+) => Command.map(SetSelection.make({ ref, anchor: selection.anchor, focus: selection.focus }), f)
+
+/**
+ * Replaces `from..to` (UTF-16 code units; the selection when absent) in the text input `ref`
+ * names with `text`, caret after it, as one undoable edit. The input then sends `change` (and
+ * `selection`) as typing does: the Model hears the new text from it.
+ */
+export const insertText = <Msg>(
+  ref: Renderer.Ref<RuneNode>,
+  text: string,
+  f: (result: Found) => Msg,
+  range?: { readonly from?: number | undefined; readonly to?: number | undefined }
+) => Command.map(InsertText.make({ ref, text, from: range?.from, to: range?.to }), f)

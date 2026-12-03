@@ -1,0 +1,21 @@
+[package]
+name = "composer"
+description = "effect-rune demo: a chat composer on kit.textArea with @-mention completion in a caret popover, image and file paste, and ⌘↩ to send."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+effect-rune.workspace = true
+effect-rune-js.workspace = true
+rune.workspace = true
+
+[dev-dependencies]
+effect-rune-js = { workspace = true, features = ["testing"] }
+
+[build-dependencies]
+effect-rune-build.workspace = true
+
+[lints]
+workspace = true

@@ -102,6 +102,17 @@ impl<E: Serialize> Emit<E> {
         &self.key
     }
 
+    /// The same node's `Emit` for events of another payload type, for a view that sends
+    /// several kinds (`kit.textArea`'s unit `submit` and its `paste`).
+    pub fn cast<F: Serialize>(&self) -> Emit<F> {
+        Emit::new(
+            self.node,
+            self.key.clone(),
+            self.on.clone(),
+            self.sender.clone(),
+        )
+    }
+
     /// Whether JS listens to `name` on this node.
     pub fn listens(&self, name: &str) -> bool {
         self.sender.is_some() && self.on.iter().any(|n| n == name)

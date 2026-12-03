@@ -1,9 +1,19 @@
 {
   "lockfileVersion": 1,
-  "configVersion": 0,
   "workspaces": {
     "": {
       "name": "effect-rune-workspace",
+    },
+    "examples/composer": {
+      "name": "@effect-rune-examples/composer",
+      "dependencies": {
+        "@just-be/effect-rune": "workspace:*",
+        "effect": "4.2.0",
+      },
+      "devDependencies": {
+        "@types/bun": "1.3.14",
+        "typescript": "7.0.2",
+      },
     },
     "examples/counter": {
       "name": "@effect-rune-examples/counter",
@@ -82,6 +92,8 @@
     },
   },
   "packages": {
+    "@effect-rune-examples/composer": ["@effect-rune-examples/composer@workspace:examples/composer"],
+
     "@effect-rune-examples/counter": ["@effect-rune-examples/counter@workspace:examples/counter"],
 
     "@effect-rune-examples/feed": ["@effect-rune-examples/feed@workspace:examples/feed"],

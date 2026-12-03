@@ -211,14 +211,16 @@ struct Commit {
     seq: u64,
     upsert: Vec<NodeRecord>,      // new or changed nodes, full records
     drop: Vec<NodeId>,            // nodes no longer in the tree (subtrees listed in full)
-    requests: Vec<Request>,       // focus(node), scroll_to(node, ..), scroll_to_end(node), blur
+    requests: Vec<Request>,       // focus(node), scroll_to(node, ..), scroll_to_end(node), blur,
+                                  // set_selection / insert_text (UTF-16 offsets, section 4.5)
     motion: Motion,               // how Rune should animate this commit (section 4.7)
     replies_to: Option<EventId>,  // the input event that caused it, if any
 }
 
 struct NodeRecord {
     id: NodeId,                   // u32, allocated in JS, 0 = root
-    kind: Kind,                   // Row, Col, Box, Text, Spacer, VirtualList, Registered(Name)
+    kind: Kind,                   // Row, Col, Box, Text, Spacer, VirtualList, Registered(Name),
+                                  // Shortcut, Menu, MenuItem, MenuSeparator, Popover
     key: Option<String>,          // the effect/ui key if the author set one
     text: Option<String>,         // Text nodes
     style: Style,                 // typed layout/paint props (section 4.4)
@@ -314,10 +316,12 @@ The first five are button, text field, toggle, slider and list; the rest follow 
 | `kit.toggle` | `rune_kit::Switch` | controlled `checked`, `change: boolean` |
 | `kit.slider` | `rune_kit::Slider` | controlled `value`, `range`, `step`, `change: number` |
 | `kit.textField` | `rune::text_input(&TextEdit, ..)` via Kit's field | controlled `value`, `change: string`, `submit` |
+| `kit.textArea` | `rune_kit::TextArea` | multi-line editor: controlled `value`, `rows`/`maxRows`, `submitKeys`; `change`, `selection`, `submit`, `focus`, `blur`, `paste`, `drop` (section 4.5) |
 | `kit.list` | `rune_kit::List` (optional search, grouped rows, active and selected row) | items, controlled `selected`, `select`, `activate`; large lists use `virtualList` inside |
 | `kit.checkbox`, `kit.segmented`, `kit.select`, `kit.tabs`, … | rune-kit components, added after the first five | each is one registration |
 | `shortcut` | `AppSpec::on_key` / `El::on_key_preview` + `rune::Keybind` | draws nothing; `keys`, `scope`, `disabled`, `repeat`; `fire` (section 4.8) |
 | `menu`, `menuItem`, `menuSeparator` | `rune::MenuItem` via `AppHandle::set_menu` (macOS) | draw nothing; `title`; `label`, `keys`, `role`, `disabled`, `checked`; `select` (section 4.8) |
+| `popover` | `rune_kit::popover::anchored` in `rune_kit::root`'s overlay layer, `Cx::caret` | hangs from `anchor` or its caret; `placement`, `gap`, `width`, `bare`; `key` (section 4.5) |
 | `defineRuneView(name)` | app registration (section 5) | |
 
 ### 4.3 Controlled inputs across a thread
@@ -354,6 +358,61 @@ and measurement; JS never sees sizes.
 Text nodes become `rune::text(value)` with the inherited text style; `text` accepts `font`, `size`,
 `weight`, `color`, `lines`, `align`. Rune shapes and wraps. Rich text later through rune-kit's
 `markdown` as `kit.markdown`.
+
+**Editors.** `kit.textArea` is rune-kit's `TextArea`, controlled like a text field (4.3). It is
+`rows` lines tall (3 by default); with `maxRows` it grows with its text from `rows` to `maxRows`
+lines, then scrolls inside (`maxHeight` caps it in points instead). `placeholder`, `label`,
+`error`, `width`, `plain` (no border: an editor inside a box of its own), `readOnly`, `disabled`.
+
+- Keys: Return types a newline (Rune's editor submits on a plain Return in a paragraph; the
+  registration's `on_submit` types the newline instead). `submit` is sent on `submitKeys`, a
+  `Chords` value like a shortcut's, `"mod+enter"` (⌘↩, Ctrl+Enter off macOS) by default; the
+  editor's `on_key` matches it before the editor sees the key, so it can be plain `"enter"` for
+  chat-style sending (⇧↩ still breaks the line). A focused editor hears keys before window
+  shortcuts and menu items (4.8): with a menu item on ⌘↩, ⌘↩ in the editor submits and nothing
+  else; elsewhere the item fires. Return mid-IME-composition is the input method's.
+- `selection: { anchor, focus }` is sent when the caret or selection moves (equal when it is a
+  caret), deduplicated, without holding the frame. Offsets are **UTF-16 code units**, what JS
+  string indices count (`value.slice(anchor, focus)`), translated from `TextEdit`'s UTF-8 bytes
+  (`effect_rune::utf16`); an emoji is two units. It follows `change` for the same edit.
+- `focus`, `blur`: unit events.
+- `paste`: a paste of something other than text, consumed before the editor sees it:
+  `{ image?: { png, width, height }, files: string[] }`. `png` is the image's PNG bytes in base64,
+  which a `data:image/png;base64,` URL shows and an upload sends as is; Rune's clipboard already
+  hands images over as validated PNG (at most 32 MiB / 64 MP), so there is nothing to re-encode
+  and no temp file to clean up. A temp-file path was the other option; it would need a lifetime
+  owner and a host function to read it, for no saving across the thread (the bytes still cross
+  once). `files` are absolute paths of copied files (Finder, Explorer). A text paste (with or
+  without HTML/RTF) is not an event: the editor pastes the plain text and sends `change`.
+- `drop: { files }`: files dropped on the editor (`El::on_drop_files`).
+
+**Editing from TS.** Protocol v5 (`PROTOCOL_VERSION = 5`) adds `Kind::Popover` and two requests (3.2) that edit an input in place, both with UTF-16 offsets:
+`RuneCommand.setSelection(ref, { anchor, focus }, f)` (`Request::SetSelection`) and
+`RuneCommand.insertText(ref, text, f, { from?, to? })` (`Request::InsertText`), which replaces
+`from..to` (the selection when absent) with `text` and puts the caret after it as one undoable
+edit. Both work on `kit.textField` too. The edit then sends `change` and `selection` as typing
+would, so the Model hears the new text from Rust rather than writing it itself: there is one
+writer, and the revision protocol (4.3) stays as it is. An @-mention completes with
+`insertText(ref, "@ada ", f, { from: atIndex, to: caret })`.
+
+**Popovers.** `h.popover` puts its children on Kit's raised surface (`bare` for none), anchored to
+the element whose Rune key is `anchor` with `rune_kit::popover::anchored`: `placement` is one of
+Rune's twelve (`"bottomStart"` by default), `gap` points away (4), and Rune flips it to the other
+side when it would leave the window and clamps it inside. It is open while it is mounted: render
+it conditionally. It is built in the overlay layer of `rune_kit::root`, which wraps every surface,
+so it floats over the layout and is not clipped by scroll containers. With `caret`, it hangs from
+the caret line of the focused text input at or inside `anchor` (`Cx::caret`, in window points after
+scrolling and at the IME cursor): the view builds a zero-size keyed element at that rect for the
+popover to anchor on, and because a view that reads `Cx::caret` reruns when the caret moves, the
+popover follows typing and scrolling with no JS round trip. Without a focused caret it hangs from
+the element.
+
+A popover that listens to `key` gets the list keys while focus is inside its anchor: ↑ ↓ ↩ ⇥ Esc,
+unmodified, are sent as `"up" | "down" | "enter" | "tab" | "escape"` and taken from the focused
+field (Return types no newline, Tab moves no focus). The root's `on_key_preview` routes them, so
+they arrive before the editor and before window shortcuts; letters, ⇧↩, ⌘↩ and the editing chords
+still reach the editor. The Model keeps the highlighted row and answers Enter with `insertText`
+and Escape by unmounting the popover. `examples/composer` puts it together.
 
 ### 4.6 Lists and keys
 
