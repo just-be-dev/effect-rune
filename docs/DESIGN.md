@@ -212,7 +212,8 @@ struct Commit {
     upsert: Vec<NodeRecord>,      // new or changed nodes, full records
     drop: Vec<NodeId>,            // nodes no longer in the tree (subtrees listed in full)
     requests: Vec<Request>,       // focus(node), scroll_to(node, ..), scroll_to_end(node), blur,
-                                  // set_selection / insert_text (UTF-16 offsets, section 4.5)
+                                  // set_selection / insert_text (UTF-16 offsets, section 4.5),
+                                  // scroll_to_highlight / clear_selection (section 4.9)
     motion: Motion,               // how Rune should animate this commit (section 4.7)
     replies_to: Option<EventId>,  // the input event that caused it, if any
 }
@@ -308,7 +309,7 @@ The first five are button, text field, toggle, slider and list; the rest follow 
 | `h.*` | Rune | Notes |
 | --- | --- | --- |
 | `row`, `col`, `box` | `rune::row()`, `rune::col()`, a layered box | layout/paint via `style` (4.4); `box` stacks children |
-| text children, `text` | `rune::text(..)` | text style props; `{}`-interpolation stays in TS |
+| text children, `text` | `rune::text(..)` | text style props; `{}`-interpolation stays in TS; `selectable`, `highlights`; `selection`, `highlightPress` (section 4.9) |
 | `spacer` | `rune::spacer()` | |
 | `virtualList` | `El::virtualize` / `virtual_rows` | section 4.6 |
 | `scroll` (on `col`/`row`/`box`) | `El::scroll(ScrollSpec)` | `scrollY`, `stickBottom`, `onScroll` (coalesced) as in rune-luau |
@@ -318,13 +319,13 @@ The first five are button, text field, toggle, slider and list; the rest follow 
 | `kit.textField` | `rune::text_input(&TextEdit, ..)` via Kit's field | controlled `value`, `change: string`, `submit` |
 | `kit.textArea` | `rune_kit::TextArea` | multi-line editor: controlled `value`, `rows`/`maxRows`, `submitKeys`; `change`, `selection`, `submit`, `focus`, `blur`, `paste`, `drop` (section 4.5) |
 | `kit.list` | `rune_kit::List` (optional search, grouped rows, active and selected row) | items, controlled `selected`, `select`, `activate`; large lists use `virtualList` inside |
-| `kit.markdown` | `rune_kit::Markdown` (code frames, inline mermaid, images) | `source`, theming; `link`, `copy`, `imageError` |
+| `kit.markdown` | `rune_kit::Markdown` (code frames, inline mermaid, images) | `source`, theming, `highlights`, `find`; `link`, `copy`, `imageError`, `selection`, `highlightPress`, `find` (section 4.9) |
 | `kit.mermaid` | `rune_mermaid` (`try_prepare_drawing`) | `source`; failure shown in place, `error` |
 | `kit.image` | `rune::Image` via a shared `ImageCache` | `src`/bytes, `fit`; `load`, `error` |
 | `kit.checkbox`, `kit.segmented`, `kit.select`, `kit.tabs`, … | rune-kit components, added after the first five | each is one registration |
 | `shortcut` | `AppSpec::on_key` / `El::on_key_preview` + `rune::Keybind` | draws nothing; `keys`, `scope`, `disabled`, `repeat`; `fire` (section 4.8) |
 | `menu`, `menuItem`, `menuSeparator` | `rune::MenuItem` via `AppHandle::set_menu` (macOS) | draw nothing; `title`; `label`, `keys`, `role`, `disabled`, `checked`; `select` (section 4.8) |
-| `popover` | `rune_kit::popover::anchored` in `rune_kit::root`'s overlay layer, `Cx::caret` | hangs from `anchor` or its caret; `placement`, `gap`, `width`, `bare`; `key` (section 4.5) |
+| `popover` | `rune_kit::popover::anchored` in `rune_kit::root`'s overlay layer, `Cx::caret`, `Cx::selection_rects`, `Cx::window_layout` | hangs from `anchor`, its caret, the text selection or a highlight; `placement`, `gap`, `width`, `bare`; `key` (sections 4.5, 4.9) |
 | `defineRuneView(name)` | app registration (section 5) | |
 
 ### 4.3 Controlled inputs across a thread
@@ -389,7 +390,7 @@ lines, then scrolls inside (`maxHeight` caps it in points instead). `placeholder
   without HTML/RTF) is not an event: the editor pastes the plain text and sends `change`.
 - `drop: { files }`: files dropped on the editor (`El::on_drop_files`).
 
-**Editing from TS.** Protocol v5 (`PROTOCOL_VERSION = 5`) adds `Kind::Popover` and two requests (3.2) that edit an input in place, both with UTF-16 offsets:
+**Editing from TS.** Protocol v5 adds `Kind::Popover` and two requests (3.2) that edit an input in place, both with UTF-16 offsets:
 `RuneCommand.setSelection(ref, { anchor, focus }, f)` (`Request::SetSelection`) and
 `RuneCommand.insertText(ref, text, f, { from?, to? })` (`Request::InsertText`), which replaces
 `from..to` (the selection when absent) with `text` and puts the caret after it as one undoable
@@ -524,6 +525,68 @@ runner does both.
 (fires on the chord only; a focused field keeps typing and editing chords; `focusWithin` scope;
 unmount and disable; menus and roles). `crates/effect-rune-runner/tests/todo.rs` drives the todo
 example with `Harness::chord("mod+n")`, including a hot swap that renames a menu item.
+
+### 4.9 Text ranges: selection, highlights, find
+
+Read-only text reports what the user selects and paints ranges the Model chooses: comments
+anchored to words, find in page (`crates/effect-rune/src/ranges.rs`, protocol v6). Both build on
+Rune's own text selection (`El::selectable`, `El::on_selection_change`) and paint-only highlights
+(`TextHighlight`, rune-kit's `Markdown::highlights`); nothing is laid out again for them.
+
+**Offsets.** Every range crosses as `{ start, end }` in **UTF-16 code units**, like
+`kit.textArea`'s selection (4.5): an `h.text`'s offsets index its text, a `kit.markdown`'s index
+its `source`. A comment is therefore two numbers in the Model that stay valid however the text
+draws (window width, theme, rewrapping, `streaming`) and change only when the text does. For
+Markdown the source offsets come from rune-kit's `Rendered::source_ranges`, which maps drawn text
+back to the source; a highlight over syntax (`**`, a link's URL) paints only the text it draws.
+
+**Selection.** `h.text.selectable()` makes a text selectable (Markdown is by default). With a
+`selection` handler the element sends `{ start, end, text, rect, backward }` when a drag releases
+or the keyboard selects (not on every drag frame), and no payload (JS gets `undefined`) when the
+selection clears or leaves it; repeats are dropped. `text` is what was drawn (Markdown formatting
+dropped), `rect` the box around the texts holding it in window points.
+
+- **Across elements.** Rune keeps one selection per window, which may run through several texts
+  and Markdown blocks. Each element hears only its part: an `h.text` its own range, a
+  `kit.markdown` one source range from its first selected character to its last, blocks between
+  included, and `text` the drawn blocks joined by `\n`. A selection running from one element into
+  another sends one event to each; the Model joins them if it wants. There is no single range
+  that spans two elements.
+- **Limits.** Markdown source offsets come from matching the drawn texts to rune-kit's
+  `Rendered::texts()` blocks (paragraphs, headings, list items, table cells, code). Drawn text that
+  is no block (list markers, a mermaid diagram's labels, a code frame's chrome) is in `text` but
+  adds nothing to `start..end`; a selection made only of such text sends no range (`undefined`).
+  `rect` is the box around the selected texts' elements, not the selected lines: for those, hang
+  a popover from the selection (below).
+
+**Highlights.** `highlights: [{ start, end, id?, tone?, current? }]` on `h.text` and
+`kit.markdown` paint ranges behind the text. `tone` is `find` (Kit's find-match yellow, the
+default), `accent`, `info`, `success`, `warning` or `danger`, from Kit's palette for the current
+theme; `current` adds the current-match fill and ring. Overlapping highlights both paint. A
+highlight with an `id` is named in the window as `"{elementKey}~{id}"` (Rune's highlight key, an
+`ElementInfo` with role `mark`), which three things use:
+
+- a press on it sends `highlightPress: { id }` (Rust finds the mark under the press point with
+  `Tx::read_elements`; the press still selects or follows a link as usual),
+- `h.popover.anchor(elementKey).highlight(id)` hangs a popover from it (a comment's thread),
+- `RuneCommand.scrollToHighlight(ref, id, f, { block? })` (`Request::ScrollToHighlight`) scrolls
+  it into view, centred with `block: "center"`.
+
+**Find.** `kit.markdown`'s `find: { query, caseSensitive?, current? }` paints every match of
+`query` in the drawn text (rune-kit's `markdown::find`, case folded by default) as `find`
+highlights with ids `find-0`, `find-1`, …, `current` marking one, and sends `find: { query,
+count }` when the count for a query changes. Find next is the Model bumping `current` and
+running `scrollToHighlight(ref, "find-" + current)`. `h.text` has no `find`: its text is in the
+Model already, so the Model computes the ranges and passes `highlights`.
+
+**Popovers on a selection.** `h.popover.selection()` hangs from the window's selection (the box
+around its line rects, `Cx::selection_rects`) while there is one, else from `anchor`; it reruns as
+the selection moves, with no JS round trip. Presses inside it keep the selection
+(`El::keeps_text_selection`), so a Comment button can act on it before it clears;
+`RuneCommand.clearSelection(f)` (`Request::ClearSelection`) clears it afterwards. The pattern
+(`examples/markdown`, its notes page): `selection` stores the range, a selection popover shows
+Comment, Comment appends `{ start, end, id }` to the Model's notes (rendered as `highlights`) and
+clears the selection, `highlightPress` opens the note's popover anchored with `.highlight(id)`.
 
 ## 5. Registration API (Rust)
 

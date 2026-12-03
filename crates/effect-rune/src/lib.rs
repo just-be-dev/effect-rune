@@ -17,6 +17,7 @@ pub mod media;
 pub mod motion;
 pub mod popover;
 pub mod protocol;
+pub mod ranges;
 mod registry;
 pub mod rich;
 mod style;

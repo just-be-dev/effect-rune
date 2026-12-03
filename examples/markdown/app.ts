@@ -1,22 +1,54 @@
 /**
  * The rich-text demo: `kit.markdown`, `kit.mermaid` and `kit.image`, with links routed by the
  * model. `app:<page>` links switch pages; web links ask first, then open with `RuneShell.openUrl`.
- * The thread page is 500 Markdown messages in a `virtualList`.
+ * The thread page is 500 Markdown messages in a `virtualList`. The notes page is find in page
+ * (⌘F, ↩ for the next match) and comments: select words, press Comment, and the note stays
+ * highlighted with its thread hanging from it (section 4.9).
  */
-import { Command, UiSchema } from "effect/ui"
-import { component, dataUrl, RuneShell } from "@just-be/effect-rune"
-import type { LinkEvent } from "@just-be/effect-rune"
+import { Command, Renderer, UiSchema } from "effect/ui"
+import { component, dataUrl, RuneCommand, RuneShell } from "@just-be/effect-rune"
+import type { LinkEvent, RuneNode, TextRangeSelection } from "@just-be/effect-rune"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 
-export const PAGES = ["guide", "diagrams", "images", "thread"] as const
+export const PAGES = ["guide", "diagrams", "images", "thread", "notes"] as const
 export type Page = typeof PAGES[number]
 const TITLES: Record<Page, string> = {
   guide: "Guide",
   diagrams: "Diagrams",
   images: "Images",
-  thread: "Thread"
+  thread: "Thread",
+  notes: "Notes"
 }
+
+/** The notes page's document and its find field. */
+export const NotesDoc = Renderer.ref<RuneNode>("notes-doc")
+export const FindField = Renderer.ref<RuneNode>("find-field")
+
+export const NOTES = `# Reading notes
+
+Select a few words and press **Comment**: the words stay highlighted, and pressing them opens the
+comment. Press **⌘F** to find in the page; ↩ goes to the next match, Esc closes the bar.
+
+## Ranges survive
+
+A comment is a range of this Markdown *source* in UTF-16 code units, the way JS strings count. It
+does not move when the window narrows, the theme changes, or the text rewraps, so the model keeps
+it as two numbers and a note.
+
+## Across blocks
+
+A selection may run from one paragraph into the next, or into a list:
+
+- the event sends the source range from the first selected character to the last
+- its \`text\` is what was drawn, blocks joined by newlines
+- its \`rect\` is the box around the texts holding it
+
+Find matches are highlights too: \`find-0\`, \`find-1\`, and so on, each one a target for
+\`RuneCommand.scrollToHighlight\` and a press.
+${Array.from({ length: 12 }, (_, i) => `\nFiller paragraph ${i + 1}: more text to scroll past, so find has somewhere to go.\n`).join("")}
+The last paragraph mentions a comment once more.
+`
 
 /** ASCII `s` as bytes (no `TextEncoder` in the script runtime). */
 const ascii = (s: string): Uint8Array => Uint8Array.from(s, c => c.charCodeAt(0) & 0xff)
@@ -112,7 +144,19 @@ export const Message = UiSchema.TaggedEnum({
   PickedDiagram: { diagram: Schema.Literals(["flow", "sequence", "broken"]) },
   DiagramFailed: { kind: Schema.String, message: Schema.String },
   ImageLoaded: { name: Schema.String, width: Schema.Number, height: Schema.Number },
-  ImageFailed: { name: Schema.String, message: Schema.String }
+  ImageFailed: { name: Schema.String, message: Schema.String },
+  Selected: { start: Schema.Number, end: Schema.Number, text: Schema.String },
+  Unselected: {},
+  AddComment: {},
+  OpenNote: { id: Schema.String },
+  CloseNote: {},
+  RemoveNote: { id: Schema.String },
+  OpenFind: {},
+  CloseFind: {},
+  FindQuery: { query: Schema.String },
+  FindCount: { count: Schema.Number },
+  FindNext: {},
+  Moved: {}
 })
 
 /** Opens `href` in the browser (the runner's shell service). */
@@ -133,7 +177,13 @@ const Model = Schema.Struct({
   status: Schema.String,
   diagram: Schema.Literals(["flow", "sequence", "broken"]),
   diagramError: Schema.String,
-  images: Schema.Array(Schema.String)
+  images: Schema.Array(Schema.String),
+  /** The selection in the notes document, waiting for Comment. */
+  selection: Schema.NullOr(Schema.Struct({ start: Schema.Number, end: Schema.Number, text: Schema.String })),
+  notes: Schema.Array(Schema.Struct({ id: Schema.String, start: Schema.Number, end: Schema.Number, text: Schema.String })),
+  /** The note whose thread is open. */
+  open: Schema.NullOr(Schema.String),
+  find: Schema.NullOr(Schema.Struct({ query: Schema.String, count: Schema.Number, current: Schema.Number }))
 })
 
 const isPage = (s: string): s is Page => (PAGES as ReadonlyArray<string>).includes(s)
@@ -146,7 +196,18 @@ export const Rich = component({
   model: Model,
   message: Message
 }).make({
-  init: () => ({ page: "guide", pending: null, status: "", diagram: "flow", diagramError: "", images: [] }),
+  init: () => ({
+    page: "guide",
+    pending: null,
+    status: "",
+    diagram: "flow",
+    diagramError: "",
+    images: [],
+    selection: null,
+    notes: [],
+    open: null,
+    find: null
+  }),
   update: {
     Linked: ({ model }, { href, text }) => {
       if (href.startsWith("app:")) {
@@ -175,9 +236,91 @@ export const Rich = component({
     ImageFailed: ({ model }, { message, name }) => ({
       ...model,
       images: [...model.images, `${name} failed: ${message}`]
-    })
+    }),
+    Selected: ({ model }, selection) => ({ ...model, selection, open: null }),
+    Unselected: ({ model }) => ({ ...model, selection: null }),
+    AddComment: $ => {
+      const sel = $.model.selection
+      if (sel === null) return $.model
+      const id = `note-${$.model.notes.length + 1}`
+      return $.evolve({
+        notes: [...$.model.notes, { id, ...sel }],
+        selection: null,
+        open: id,
+        status: `Commented on “${sel.text}”`
+      }).run(RuneCommand.clearSelection(() => Message.Moved()))
+    },
+    OpenNote: ({ model }, { id }) => ({ ...model, open: model.notes.some(n => n.id === id) ? id : model.open }),
+    CloseNote: ({ model }) => ({ ...model, open: null }),
+    RemoveNote: ({ model }, { id }) => ({ ...model, notes: model.notes.filter(n => n.id !== id), open: null }),
+    OpenFind: $ =>
+      $.evolve({ page: "notes", find: $.model.find ?? { query: "", count: 0, current: 0 } })
+        .run(RuneCommand.focus(FindField, () => Message.Moved())),
+    CloseFind: ({ model }) => ({ ...model, find: null }),
+    FindQuery: ({ model }, { query }) =>
+      model.find === null ? model : { ...model, find: { ...model.find, query, current: 0 } },
+    FindCount: ({ model }, { count }) =>
+      model.find === null ? model : { ...model, find: { ...model.find, count, current: Math.min(model.find.current, Math.max(count - 1, 0)) } },
+    FindNext: $ => {
+      const f = $.model.find
+      if (f === null || f.count === 0) return $.model
+      const current = (f.current + 1) % f.count
+      return $.evolve({ find: { ...f, current } })
+        .run(RuneCommand.scrollToHighlight(NotesDoc, `find-${current}`, () => Message.Moved(), { block: "center" }))
+    },
+    Moved: ({ model }) => model
   },
   view: (h, model) => {
+    const notesPage = (m: typeof model) => {
+      const f = m.find
+      const open = m.notes.find(n => n.id === m.open)
+      return h.col.key("page-notes").style({ w: "full", grow: 1 }).children(
+        f === null
+          ? null
+          : h.row.key("find-bar").style({ w: "full", px: 24, py: 8, gap: 8, align: "center", fill: "card" }).children(
+            h.kit.textField.key("find-field").ref(FindField).prop("value", f.query).prop("placeholder", "Find")
+              .style({ grow: 1 })
+              .on("change", query => Message.FindQuery({ query }))
+              .on("submit", Message.FindNext()),
+            h.text.key("find-count").style({ font: "small", color: "muted" }).children(
+              f.query === "" ? "" : f.count === 0 ? "No matches" : `${f.current + 1} of ${f.count}`
+            ),
+            h.kit.button.key("find-next").prop("label", "Next").prop("variant", "ghost").on("press", Message.FindNext()),
+            h.kit.button.key("find-close").prop("label", "Done").prop("variant", "ghost").on("press", Message.CloseFind()),
+            h.shortcut.keys("escape").scope("focusWithin").on("fire", Message.CloseFind())
+          ),
+        h.col.key("notes-scroll").style({ w: "full", grow: 1, scroll: "y", px: 24, py: 16, gap: 12 }).children(
+          h.kit.markdown.key("notes-doc").ref(NotesDoc).prop("source", NOTES).prop("proseWidth", 680)
+            .prop("highlights", m.notes.map(n => ({ start: n.start, end: n.end, id: n.id, tone: "info" as const, current: n.id === m.open })))
+            .prop("find", f === null ? undefined : { query: f.query, current: f.current })
+            .on("selection", (s: TextRangeSelection | undefined) =>
+              s === undefined ? Message.Unselected() : Message.Selected({ start: s.start, end: s.end, text: s.text })
+            )
+            .on("highlightPress", p => p.id.startsWith("note-") ? Message.OpenNote({ id: p.id }) : undefined)
+            .on("find", r => Message.FindCount({ count: r.count })),
+          h.text.key("notes-list").style({ font: "small", color: "muted" }).selectable()
+            .highlights(m.notes.length === 0 ? [] : [{ start: 0, end: `${m.notes.length}`.length, tone: "accent" }])
+            .children(`${m.notes.length} comment${m.notes.length === 1 ? "" : "s"}`)
+        ),
+        m.selection === null
+          ? null
+          : h.popover.key("comment-pop").anchor("notes-doc").selection().placement("topStart").gap(6).bare().children(
+            h.kit.button.key("comment").prop("label", "Comment").prop("variant", "submit").on("press", Message.AddComment())
+          ),
+        open === undefined
+          ? null
+          : h.popover.key("note-pop").anchor("notes-doc").highlight(open.id).placement("bottomStart").width(260).children(
+            h.col.style({ pad: 12, gap: 8 }).children(
+              h.text.key("note-text").style({ font: "small", color: "muted", wrap: true }).children(`On “${open.text}”`),
+              h.row.style({ gap: 8 }).children(
+                h.kit.button.key("note-remove").prop("label", "Remove").prop("variant", "ghost")
+                  .on("press", Message.RemoveNote({ id: open.id })),
+                h.kit.button.key("note-close").prop("label", "Close").prop("variant", "ghost").on("press", Message.CloseNote())
+              )
+            )
+          )
+      )
+    }
     const markdown = (key: string, source: string) =>
       h.kit.markdown.key(key).prop("source", source).style({ w: "full" })
         .on("link", linked)
@@ -235,9 +378,12 @@ export const Rich = component({
               )
             )
           )
+        case "notes":
+          return notesPage(model)
       }
     })()
     return h.row.style({ w: "full", h: "full", fill: "bg" }).children(
+      h.shortcut.keys("mod+f").on("fire", Message.OpenFind()),
       h.col.style({ w: 180, h: "full", pad: 12, pt: 36, gap: 4, fill: "card" }).children(
         ...PAGES.map(p =>
           h.kit.button.key(`nav-${p}`).prop("label", TITLES[p]).prop("variant", model.page === p ? "submit" : "ghost")

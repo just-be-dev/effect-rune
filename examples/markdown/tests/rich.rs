@@ -4,16 +4,19 @@
 use effect_rune_js::testing::Harness;
 use markdown::{State, view};
 use rune::Key;
+use rune::runtime::ElementInfo;
 
 fn start() -> Harness<State> {
-    Harness::start_with(
+    let mut h = Harness::start_with(
         markdown::script(),
         markdown::options(),
         State::new(),
         view,
         |s| &mut s.fx,
         (960.0, 720.0),
-    )
+    );
+    h.rt.on_key = Some(|s, ev, tx| s.fx.on_key(ev, tx));
+    h
 }
 
 /// Every text, joined, without the bidi isolates and thin spaces Markdown wraps inline code in.
@@ -57,8 +60,8 @@ fn the_guide_renders_markdown_code_and_an_inline_diagram() {
 #[test]
 fn an_app_link_routes_in_the_model() {
     let mut h = start();
-    // Four nav buttons, then the guide's first link: [diagrams](app:diagrams).
-    activate_tab_stop(&mut h, 5);
+    // Five nav buttons, then the guide's first link: [diagrams](app:diagrams).
+    activate_tab_stop(&mut h, 6);
     h.until("the diagrams page", |h| {
         h.text_of("status") == "Went to Diagrams"
     });
@@ -69,7 +72,7 @@ fn an_app_link_routes_in_the_model() {
 fn a_web_link_asks_before_opening() {
     let mut h = start();
     // diagrams, images, thread, then [Effect's site](https://effect.website).
-    activate_tab_stop(&mut h, 8);
+    activate_tab_stop(&mut h, 9);
     h.until("the confirm bar", |h| h.rt.find("confirm").is_some());
     assert_eq!(
         h.text_of("confirm-text"),
@@ -136,4 +139,91 @@ fn the_thread_mounts_only_the_rows_in_view() {
                 .is_some_and(|i| i > 30)
         })
     });
+}
+
+fn mark(h: &Harness<State>, key: &str) -> Option<ElementInfo> {
+    h.rt.elements()
+        .into_iter()
+        .find(|e| e.role == "mark" && e.key.as_deref() == Some(key))
+}
+
+/// Drags the pointer from `a` to `b` across a few frames and releases.
+fn drag(h: &mut Harness<State>, a: (f32, f32), b: (f32, f32)) {
+    h.rt.pointer_move(a.0, a.1);
+    h.rt.pointer_down(a.0, a.1);
+    h.frames(1, 0.016);
+    for i in 1..=4 {
+        let t = i as f32 / 4.0;
+        h.rt.pointer_move(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        h.frames(1, 0.016);
+    }
+    h.rt.pointer_up(b.0, b.1);
+    h.frames(1, 0.016);
+}
+
+#[test]
+fn a_selection_becomes_a_comment_with_its_thread() {
+    let mut h = start();
+    h.press("nav-notes");
+    h.until("the notes page", |h| h.rt.find("notes-doc").is_some());
+    let para =
+        h.rt.elements()
+            .into_iter()
+            .find(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("A comment is a range"))
+            })
+            .expect("the second paragraph");
+    let y = para.visible[1] + 8.0;
+    drag(
+        &mut h,
+        (para.visible[0] + 1.0, y),
+        (para.visible[0] + 70.0, y),
+    );
+    h.until("the Comment button", |h| h.rt.find("comment").is_some());
+    let pop = h.rect_of("comment-pop").expect("the popover");
+    assert!(
+        (pop[1] + pop[3] - para.visible[1]).abs() < 12.0,
+        "the button sits on the selection: {pop:?} vs {:?}",
+        para.visible
+    );
+    h.press("comment");
+    h.until("the note", |h| mark(h, "notes-doc~note-1").is_some());
+    let note = mark(&h, "notes-doc~note-1").unwrap();
+    assert!(
+        note.text.as_deref().is_some_and(|t| t.starts_with("A com")),
+        "{note:?}"
+    );
+    h.until("its thread", |h| {
+        h.text_of("note-text").starts_with("On “A com")
+    });
+    assert!(h.rt.find("comment").is_none(), "the selection was cleared");
+
+    h.press("note-close");
+    h.until("the thread closed", |h| h.rt.find("note-pop").is_none());
+    let (x, y) = (
+        note.visible[0] + 10.0,
+        note.visible[1] + note.visible[3] / 2.0,
+    );
+    h.rt.pointer_down(x, y);
+    h.frames(1, 0.016);
+    h.rt.pointer_up(x, y);
+    h.until("the thread again", |h| h.rt.find("note-pop").is_some());
+}
+
+#[test]
+fn find_counts_matches_and_goes_to_the_next() {
+    let mut h = start();
+    h.chord("mod+f");
+    h.until("the find bar", |h| h.rt.find("find-field").is_some());
+    h.until("the field focused", |h| h.focus_within("find-bar"));
+    h.type_text("filler");
+    h.until("the count", |h| h.text_of("find-count") == "1 of 12");
+    assert!(mark(&h, "notes-doc~find-11").is_some());
+    h.key(Key::Enter);
+    h.until("the next match", |h| h.text_of("find-count") == "2 of 12");
+    h.chord("escape");
+    h.until("the bar gone", |h| h.rt.find("find-bar").is_none());
+    assert!(mark(&h, "notes-doc~find-0").is_none());
 }

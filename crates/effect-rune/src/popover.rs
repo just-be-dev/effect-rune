@@ -59,6 +59,13 @@ pub struct PopoverProps {
     /// element, following it as the caret moves and the text scrolls. Without a caret (the
     /// input is not focused) it hangs from the element.
     pub caret: Option<bool>,
+    /// Hang from the window's text selection in read-only text (the box around its lines)
+    /// instead of the element, while there is one: a "Comment" button over selected words.
+    /// Pressing inside it leaves the selection (and the focus) as they are.
+    pub selection: Option<bool>,
+    /// Hang from highlight `highlight` (its `id`) of the `h.text` or `kit.markdown` keyed
+    /// `anchor` instead of the whole element, while it is drawn: a comment's thread.
+    pub highlight: Option<String>,
     pub placement: Option<Placement>,
     /// Points between the anchor and the surface (4 by default).
     pub gap: Option<f32>,

@@ -12,6 +12,8 @@
  *
  * `setSelection` and `insertText` edit a text input's selection and text in place (an
  * @-mention completing); offsets are UTF-16 code units, as JS strings count them.
+ * `scrollToHighlight` and `clearSelection` serve read-only text (section 4.9): find next, and
+ * dropping the selection a comment was made on.
  */
 import { Command, Renderer } from "effect/ui"
 import * as Context from "effect/Context"
@@ -149,6 +151,28 @@ export const InsertText: Command.Factory<
     }))
 )
 
+/** The Command behind `scrollToHighlight`. */
+export const ScrollToHighlight: Command.Factory<
+  { readonly ref: Renderer.Ref<any>; readonly id: string; readonly center?: boolean | undefined },
+  Found
+> = Command.make(
+  "RuneCommand.scrollToHighlight",
+  onCommitOptions({ ref: Renderer.Ref, id: Schema.String, center: Schema.optional(Schema.Boolean) }),
+  ({ center, id, ref }) =>
+    found(ref, node => ({ _tag: "ScrollToHighlight", node: node.id, id, center: center === true }))
+)
+
+/** The Command behind `clearSelection`. */
+export const ClearSelection: Command.Factory<{}, void> = Command.make(
+  "RuneCommand.clearSelection",
+  onCommitOptions({}),
+  () =>
+    Effect.gen(function*() {
+      const host = yield* RuneHost
+      host.request({ _tag: "ClearSelection" })
+    })
+)
+
 /**
  * Focuses the node `ref` names (a text field, a button), and sends `f`'s message. `ring` shows
  * the keyboard focus ring, as focus by Tab does.
@@ -195,3 +219,21 @@ export const insertText = <Msg>(
   f: (result: Found) => Msg,
   range?: { readonly from?: number | undefined; readonly to?: number | undefined }
 ) => Command.map(InsertText.make({ ref, text, from: range?.from, to: range?.to }), f)
+
+/**
+ * Scrolls highlight `id` (a `highlights` entry's `id`, or `find-{i}` for a find match) of the
+ * `h.text` or `kit.markdown` `ref` names into view: find next. `found` is false when `ref` names
+ * nothing; a highlight that is not drawn is skipped.
+ */
+export const scrollToHighlight = <Msg>(
+  ref: Renderer.Ref<RuneNode>,
+  id: string,
+  f: (result: Found) => Msg,
+  options?: ScrollOptions
+) => Command.map(ScrollToHighlight.make(options?.block === "center" ? { ref, id, center: true } : { ref, id }), f)
+
+/**
+ * Clears the window's text selection in read-only text (`h.text.selectable`, `kit.markdown`),
+ * as clicking elsewhere does; each element that sent a selection sends `selection` with no payload.
+ */
+export const clearSelection = <Msg>(f: () => Msg) => Command.map(ClearSelection.make({}), f)

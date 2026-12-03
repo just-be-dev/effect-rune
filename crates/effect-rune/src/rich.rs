@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::media::{self, Resolved};
+use crate::ranges::{
+    FindResult, HighlightPress, MarkdownFind, TextHighlight, highlight_at, markdown_find,
+    markdown_highlight, markdown_selection, selection_changed,
+};
 use crate::style::resolve_color;
 use crate::{Emit, Registration};
 
@@ -90,6 +94,12 @@ pub struct MarkdownProps {
     pub prose_width: Option<f32>,
     /// Where relative image sources resolve: a directory or a URL prefix.
     pub image_base: Option<String>,
+    /// Ranges of `source` to paint (comment anchors), in UTF-16 code units. A highlight inside
+    /// Markdown syntax (`**`, a link's URL) paints only the text it draws.
+    pub highlights: Option<Vec<TextHighlight>>,
+    /// Find in page: paints the matches of `find.query` in the text as drawn, and sends `find`
+    /// with their count.
+    pub find: Option<MarkdownFind>,
 }
 
 /// A link was clicked (or pressed with Enter/Space while focused). Routing is the app's: open
@@ -366,6 +376,7 @@ pub fn markdown<S: 'static>() -> Registration<S> {
                 emit.send_tx("link", json(ev), tx);
             });
         }
+        md = markdown_ranges(md, p, &emit, kit);
         if p.copy_button.unwrap_or(true) {
             let (emit, kit2, key) = (emit.clone(), kit.clone(), emit.key().to_owned());
             md = md.code_frame(move |card, cf| {
@@ -413,9 +424,83 @@ pub fn markdown<S: 'static>() -> Registration<S> {
                 }
             });
         }
-        md.build(kit).key(emit.key().to_owned())
+        let el = md.build(kit).key(emit.key().to_owned());
+        let el = markdown_events::<S>(el, p, &emit);
+        on_highlight_press::<S, _>(el, &emit)
     })
     .media()
+}
+
+/// `kit.markdown`'s highlights and find matches, and its `find` event.
+fn markdown_ranges(mut md: Markdown, p: &MarkdownProps, emit: &Emit<Ev>, kit: &Kit) -> Markdown {
+    let key = emit.key();
+    let mut hs: Vec<_> = p
+        .highlights
+        .iter()
+        .flatten()
+        .filter_map(|h| markdown_highlight(h, key, &p.source, kit))
+        .collect();
+    if let Some(f) = &p.find {
+        let (found, count) = markdown_find(f, key, &p.source, kit);
+        hs.extend(found);
+        if emit.listens("find")
+            && media::first_report(&format!("{key}#find"), hash((&f.query, count)))
+        {
+            emit.send_as(
+                "find",
+                json(FindResult {
+                    query: f.query.clone(),
+                    count: count as u32,
+                }),
+            );
+        }
+    }
+    if !hs.is_empty() {
+        md = md.highlights(hs);
+    }
+    md
+}
+
+/// `kit.markdown`'s `selection` and `highlightPress` handlers on its built element.
+fn markdown_events<S: 'static>(mut el: El, p: &MarkdownProps, emit: &Emit<Ev>) -> El {
+    let src: Rc<str> = p.source.as_str().into();
+    if emit.listens("selection") && p.selectable != Some(false) {
+        let emit = emit.clone();
+        el = el.on_selection_change(move |_: &mut S, ch, tx: &mut Tx| {
+            if ch.dragging() {
+                return;
+            }
+            let (emit, src, sel) = (emit.clone(), src.clone(), ch.selection().cloned());
+            tx.read_elements(move |_: &mut S, els, tx| {
+                let key = emit.key();
+                let ev = sel.and_then(|s| markdown_selection(&s, key, &src, els));
+                if selection_changed(key, ev.as_ref()) {
+                    emit.send_tx("selection", json(ev), tx);
+                }
+            });
+        });
+    }
+    el
+}
+
+/// A press on a highlight of the node `emit` is for, at the press point, sends
+/// `highlightPress`. The element must be a press target (a Markdown or a text listening).
+pub(crate) fn on_highlight_press<S: 'static, E: Serialize + 'static>(el: El, emit: &Emit<E>) -> El {
+    if !emit.listens("highlightPress") {
+        return el;
+    }
+    let emit: Emit<HighlightPress> = emit.cast();
+    el.on_press_tx(move |_: &mut S, tx: &mut Tx| {
+        let Some(p) = tx.press_point() else {
+            return;
+        };
+        let (x, y, emit) = (p.window_x, p.window_y, emit.clone());
+        tx.read_elements(move |_: &mut S, els, tx| {
+            if let Some(id) = highlight_at(els, emit.key(), x, y) {
+                emit.send_tx("highlightPress", HighlightPress { id }, tx);
+            }
+        });
+    })
 }
 
 fn mermaid_error(e: &rune_kit::mermaid::MermaidError) -> MermaidErrorEvent {

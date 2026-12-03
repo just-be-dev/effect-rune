@@ -57,7 +57,9 @@ pub fn options() -> Options {
 
 /// The window, with the script started and torn down with the app.
 pub fn app() -> App<State> {
-    let spec = AppSpec::new("Effect Rune rich text", (960.0, 720.0), State::new, view);
+    let mut spec = AppSpec::new("Effect Rune rich text", (960.0, 720.0), State::new, view);
+    // Window shortcuts (⌘F opens the notes page's find bar).
+    spec.on_key = Some(|s, ev, tx| s.fx.on_key(ev, tx));
     let app = App::new(spec);
     let handle = app.handle();
     app.init(move || {

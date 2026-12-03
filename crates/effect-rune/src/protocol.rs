@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 /// Bumped on any change to these types. A host that receives a [`Hello`] with another version
 /// renders an error card naming both instead of applying commits it may misread.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// A node allocated by the adapter. `0` is the surface's root.
 pub type NodeId = u32;
@@ -70,6 +70,15 @@ pub enum Request {
     ScrollCenter { node: NodeId },
     /// Scrolls the node's viewport (the node itself, or the one containing it) to its end.
     ScrollToBottom { node: NodeId },
+    /// Scrolls highlight `id` of an `h.text` or `kit.markdown` into view (to the vertical centre
+    /// of its viewport when `center`): find next.
+    ScrollToHighlight {
+        node: NodeId,
+        id: String,
+        center: bool,
+    },
+    /// Clears the window's text selection in read-only text (a comment was added on it).
+    ClearSelection,
     /// Selects `anchor..focus` in a text input (a caret when they are equal). Offsets are UTF-16
     /// code units, as JS strings count them (section 4.5).
     SetSelection {

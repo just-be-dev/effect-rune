@@ -14,7 +14,7 @@ import { queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello, Kind, LiveBinding, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
 /** The current protocol version. Must match `effect_rune::PROTOCOL_VERSION`. */
-export const PROTOCOL_VERSION = 5
+export const PROTOCOL_VERSION = 6
 
 /** This package's version, sent in the `Hello`. */
 export const ADAPTER_VERSION = "0.0.0"
@@ -42,7 +42,7 @@ const layoutKinds: Readonly<Record<string, Kind>> = {
 
 /** Kinds whose record carries `props`. */
 const takesProps = (kind: Kind) =>
-  kind._tag === "Registered" || kind._tag === "VirtualList" || kind._tag === "Shortcut" ||
+  kind._tag === "Registered" || kind._tag === "Text" || kind._tag === "VirtualList" || kind._tag === "Shortcut" ||
   kind._tag === "Menu" || kind._tag === "MenuItem" || kind._tag === "Popover"
 
 /**

@@ -80,6 +80,14 @@ files. `RuneCommand.setSelection` and `RuneCommand.insertText` edit it from `upd
 from the focused field: an @-mention list. See docs/DESIGN.md section 4.5 and
 `examples/composer`.
 
+Read-only text has ranges too: `h.text.selectable()` and `h.kit.markdown` send `selection`
+(`{ start, end, text, rect }`, UTF-16 offsets into the text or the Markdown `source`), paint
+`highlights` (`{ start, end, id?, tone?, current? }`) and send `highlightPress` with a pressed
+highlight's id; `kit.markdown`'s `find` paints a query's matches. `h.popover.selection()` hangs
+a Comment button over the selected words, `.highlight(id)` a thread from a comment, and
+`RuneCommand.scrollToHighlight` is find next. See docs/DESIGN.md section 4.9 and the notes page
+of `examples/markdown`.
+
 | Path | What |
 | --- | --- |
 | `crates/effect-rune` | Protocol types, `EffectView` (apply commits, memoized view), registrations, Kit controls |
@@ -94,7 +102,7 @@ from the focused field: an @-mention list. See docs/DESIGN.md section 4.5 and
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
 | `examples/composer` | A chat composer: `kit.textArea`, @-mention completion in a caret popover, image and file paste, ⌘↩ to send |
 | `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
-| `examples/markdown` | `kit.markdown` (links, code copy, inline diagrams), `kit.mermaid`, `kit.image`; links routed by the model; a 500-message `virtualList` |
+| `examples/markdown` | `kit.markdown` (links, code copy, inline diagrams), `kit.mermaid`, `kit.image`; links routed by the model; a 500-message `virtualList`; ⌘F find and comments on selected text |
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload, app menus and shortcuts |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
 | `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |
@@ -106,7 +114,8 @@ from the focused field: an @-mention list. See docs/DESIGN.md section 4.5 and
 
 | Tag | Props | Events |
 | --- | --- | --- |
-| `h.kit.markdown` | `source`, `size` (`small`/`regular`/`large`), `color`, `mutedColor`, `linkColor`, `headingColor`, `selectable`, `copySource`, `wrapCode`, `copyButton`, `highlight`, `streaming`, `hardBreaks`, `autolink`, `proseWidth`, `imageBase` | `link: { href, text? }`, `copy: { text, language? }`, `imageError` |
+| `h.kit.markdown` | `source`, `size` (`small`/`regular`/`large`), `color`, `mutedColor`, `linkColor`, `headingColor`, `selectable`, `copySource`, `wrapCode`, `copyButton`, `highlight`, `streaming`, `hardBreaks`, `autolink`, `proseWidth`, `imageBase`, `highlights`, `find: { query, caseSensitive?, current? }` | `link: { href, text? }`, `copy: { text, language? }`, `imageError`, `selection`, `highlightPress: { id }`, `find: { query, count }` |
+| `h.text` | `.selectable()`, `.highlights([{ start, end, id?, tone?, current? }])` | `selection: { start, end, text, rect, backward }` (or `undefined` when cleared), `highlightPress: { id }` |
 | `h.kit.mermaid` | `source`, `maxWidth`, `showSource` | `error: { kind, message, line? }` |
 | `h.kit.image` | `src` (path, `file:`, `http(s):`, `data:`) or `.bytes(data, mime)`, `alt`, `width`, `height`, `fit` (`contain`/`cover`/`fill`) | `load: { src, width, height }`, `error: { src, message, notFound }` |
 

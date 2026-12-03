@@ -18,6 +18,8 @@ import type {
   CopyEvent,
   DropEvent,
   ErrorCardProps,
+  FindResult,
+  HighlightPress,
   ImageErrorEvent,
   ImageLoadEvent,
   ImageProps,
@@ -38,6 +40,8 @@ import type {
   Style,
   TextAreaProps,
   TextFieldProps,
+  TextHighlight,
+  TextRangeSelection,
   TextSelection,
   ToggleProps
 } from "./protocol/index.ts"
@@ -74,6 +78,51 @@ export class Layout<Msg> extends View.ContainerBuilder<Msg, never, {}, RuneNode>
   /** Also tells Rune: the key becomes the element's Rune key (springs, focus, tests' `find`). */
   override key(key: string): this {
     return super.key(key).prop("key", key)
+  }
+}
+
+/**
+ * What `h.text` and `kit.markdown` send about text ranges (section 4.9). `selection` is the
+ * user's selection inside the element, in UTF-16 offsets of its text (an `h.text`) or `source`
+ * (`kit.markdown`), sent when a drag releases or the keyboard selects, and `undefined` when it
+ * clears or leaves (a unit payload); `highlightPress` names the highlight pressed.
+ */
+export interface TextRangeEvents {
+  readonly selection: TextRangeSelection | undefined
+  readonly highlightPress: HighlightPress
+}
+
+/**
+ * `h.text`: a [`Layout`] whose text can be made selectable and carry highlights (section 4.9).
+ *
+ * ```ts
+ * h.text.key("quote").selectable().highlights([{ start: 4, end: 9, id: "c1", tone: "info" }])
+ *   .on("selection", s => Message.Selected({ selection: s }))
+ *   .children(quote)
+ * ```
+ */
+export class Text<Msg> extends View.ContainerBuilder<Msg, never, TextRangeEvents, RuneNode> {
+  style(style: Style): this {
+    return withStyle(this, style)
+  }
+  live(prop: LiveProp, live: string, smooth?: SpringSpec): this {
+    return withLive(this, prop, live, smooth)
+  }
+  /** Also tells Rune: the key becomes the element's Rune key (springs, focus, tests' `find`). */
+  override key(key: string): this {
+    return super.key(key).prop("key", key)
+  }
+  /** People can select and copy it; a selection may run on into other selectable texts. */
+  selectable(selectable = true): this {
+    return this.prop("selectable", selectable)
+  }
+  /**
+   * Paints `highlights` (UTF-16 ranges of the text) behind it. Paint only: text and line breaks
+   * stay put. A highlight with an `id` sends `highlightPress` when pressed, and a popover can
+   * hang from it (`h.popover.anchor(key).highlight(id)`).
+   */
+  highlights(highlights: ReadonlyArray<TextHighlight>): this {
+    return this.prop("highlights", highlights)
   }
 }
 
@@ -196,13 +245,11 @@ export interface Kit<Msg> {
   /**
    * Markdown (`source`), selectable and wrapping. `link` sends the destination and its words:
    * route it yourself (`RuneServices.Url.open`, or navigate). Code blocks are highlighted and
-   * get a copy button (`copy`); images that fail send `imageError`.
+   * get a copy button (`copy`); images that fail send `imageError`. `highlights` paint ranges of
+   * `source`; `find` paints a query's matches (`find` sends their count); `selection` and
+   * `highlightPress` as on `h.text`, with `source` offsets (section 4.9).
    */
-  readonly markdown: Control<
-    Msg,
-    MarkdownProps,
-    { link: LinkEvent; copy: CopyEvent; imageError: ImageErrorEvent }
-  >
+  readonly markdown: Control<Msg, MarkdownProps, MarkdownEvents>
   /** A Mermaid diagram (`source`). One that does not draw shows its error and sends `error`. */
   readonly mermaid: Control<Msg, MermaidProps, { error: MermaidErrorEvent }>
   /**
@@ -301,6 +348,14 @@ export class MenuItem<Msg> extends View.ElementBuilder<Msg, never, { select: und
   }
 }
 
+/** What `kit.markdown` sends. */
+export interface MarkdownEvents extends TextRangeEvents {
+  readonly link: LinkEvent
+  readonly copy: CopyEvent
+  readonly imageError: ImageErrorEvent
+  readonly find: FindResult
+}
+
 /** What `kit.textArea` sends. */
 export interface TextAreaEvents {
   readonly change: string
@@ -332,6 +387,17 @@ export class Popover<Msg> extends View.ContainerBuilder<Msg, never, { key: Popov
   caret(caret = true): this {
     return this.prop("caret", caret)
   }
+  /**
+   * Hang from the window's text selection in read-only text (the box around its lines) while
+   * there is one, else from the anchor: a "Comment" button over the selected words.
+   */
+  selection(selection = true): this {
+    return this.prop("selection", selection)
+  }
+  /** Hang from highlight `id` of the `h.text` or `kit.markdown` that is the anchor. */
+  highlight(id: string): this {
+    return this.prop("highlight", id)
+  }
   /** Which side and end of the anchor (`"bottomStart"` by default). */
   placement(placement: PopoverPlacement): this {
     return this.prop("placement", placement)
@@ -359,7 +425,7 @@ type Tags<Msg> = {
   readonly row: View.Shorthand<Layout<Msg>>
   readonly col: View.Shorthand<Layout<Msg>>
   readonly box: View.Shorthand<Layout<Msg>>
-  readonly text: View.Shorthand<Layout<Msg>>
+  readonly text: View.Shorthand<Text<Msg>>
   readonly spacer: Leaf<Msg>
   readonly virtualList: View.Shorthand<VirtualList<Msg>>
   readonly kit: Kit<Msg>
@@ -387,11 +453,7 @@ const kit: Kit<never> = {
   textArea: new ControlBuilder("kit.textArea") as Control<never, TextAreaProps, TextAreaEvents>,
   errorCard: new ControlBuilder("kit.errorCard") as Control<never, ErrorCardProps, {}>,
   list: new ControlBuilder("kit.list") as Control<never, ListProps, { select: number; change: string }>,
-  markdown: new ControlBuilder("kit.markdown") as Control<
-    never,
-    MarkdownProps,
-    { link: LinkEvent; copy: CopyEvent; imageError: ImageErrorEvent }
-  >,
+  markdown: new ControlBuilder("kit.markdown") as Control<never, MarkdownProps, MarkdownEvents>,
   mermaid: new ControlBuilder("kit.mermaid") as Control<never, MermaidProps, { error: MermaidErrorEvent }>,
   // SAFETY: ImageBuilder has `bytes` and ControlBuilder's methods; the cast only narrows the
   // untyped `any` events and props to ImageControl's (as the other controls do).
@@ -404,7 +466,7 @@ export const vocabulary: View.Vocabulary<Elements> = {
     row: View.shorthand(new Layout("row")),
     col: View.shorthand(new Layout("col")),
     box: View.shorthand(new Layout("box")),
-    text: View.shorthand(new Layout("text")),
+    text: View.shorthand(new Text("text")),
     spacer: new Leaf("spacer"),
     virtualList: View.shorthand(new VirtualList("virtualList")),
     // SAFETY: not a builder but a group of them. effect/ui only copies `tags` onto the helper's

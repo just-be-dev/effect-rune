@@ -16,13 +16,16 @@ use rune_kit::Kit;
 use crate::commands::{
     Binding, MenuItemProps, MenuProps, MenuRole, ShortcutProps, ShortcutScope, keybind,
 };
-use crate::events::EventSender;
+use crate::events::{Emit, EventSender};
 use crate::kit::TextSelection;
 use crate::live::Lives;
 use crate::motion::{apply_motion, spring};
 use crate::popover::{PopoverKey, PopoverProps, caret_key};
 use crate::protocol::{
     Commit, EventId, Hello, Kind, Motion, NodeId, NodeRecord, PROTOCOL_VERSION, ROOT, Request,
+};
+use crate::ranges::{
+    TextProps, TextRangeSelection, highlight_key, selection_changed, text_highlight, text_selection,
 };
 use crate::registry::{NodeCx, Registry};
 use crate::style::{apply_style, apply_text};
@@ -57,8 +60,19 @@ fn selection_of(edit: &TextEdit) -> TextSelection {
     }
 }
 
-/// Where a caret-anchored popover's anchor is: `Cx::caret` in a view, nothing in a bare build.
-type CaretOf<'a> = &'a dyn Fn(&str) -> Option<[f32; 4]>;
+/// A window rect a popover can hang from instead of its anchor element.
+#[derive(Clone, Copy)]
+enum At<'a> {
+    /// The caret of the focused text input at or inside the element keyed so (`Cx::caret`).
+    Caret(&'a str),
+    /// Something with this Rune key, a highlight's included (`Cx::window_layout`).
+    Layout(&'a str),
+    /// The window's text selection (`Cx::selection_rects`).
+    Selection,
+}
+
+/// Where those rects are: read from `Cx` in a view, nothing in a bare build.
+type AtOf<'a> = &'a dyn Fn(At<'_>) -> Option<[f32; 4]>;
 
 struct Node {
     rec: NodeRecord,
@@ -514,6 +528,17 @@ impl<S: 'static> EffectView<S> {
                     tx.scroll_to_bottom(k);
                 }
             }
+            Request::ScrollToHighlight { node, id, center } => {
+                if let Some(k) = key(node) {
+                    let k = highlight_key(&k, id);
+                    if *center {
+                        tx.scroll_center(k);
+                    } else {
+                        tx.scroll_into_view(k);
+                    }
+                }
+            }
+            Request::ClearSelection => tx.clear_text_selection(),
             Request::SetSelection {
                 node,
                 anchor,
@@ -576,8 +601,12 @@ impl<S: 'static> EffectView<S> {
                 .pl(l)
                 .children([root])
         };
-        let caret = |key: &str| cx.caret(key);
-        self.layered(root, &kit, &caret)
+        let at = |a: At<'_>| match a {
+            At::Caret(key) => cx.caret(key),
+            At::Layout(key) => cx.window_layout(key),
+            At::Selection => bounds(&cx.selection_rects()),
+        };
+        self.layered(root, &kit, &at)
     }
 
     /// [`view`](Self::view) with a given `Kit`, for tests and apps that theme per window.
@@ -588,7 +617,7 @@ impl<S: 'static> EffectView<S> {
 
     /// `base` under the popover layer (`rune_kit::root`), which also routes the keys of open
     /// popovers. Always wrapped, so a popover opening does not move the tree under it.
-    fn layered(&self, base: El, kit: &Kit, caret: CaretOf<'_>) -> El {
+    fn layered(&self, base: El, kit: &Kit, at: AtOf<'_>) -> El {
         let mut overlays = Vec::new();
         if self.status == Status::Running && !self.popovers.is_empty() {
             let b = Build {
@@ -597,7 +626,7 @@ impl<S: 'static> EffectView<S> {
             };
             for &id in &self.popovers {
                 if let Some(n) = self.nodes.get(&id) {
-                    self.build_popover(n, &b, caret, &mut overlays);
+                    self.build_popover(n, &b, at, &mut overlays);
                 }
             }
         }
@@ -614,9 +643,10 @@ impl<S: 'static> EffectView<S> {
         root.on_key_preview(move |s: &mut S, ev, tx| lens(s).popover_key(ev, tx))
     }
 
-    /// Popover `n`: its children on a raised surface anchored to its anchor element or that
-    /// element's caret, pushed into `out` (after the caret's anchor element when it has one).
-    fn build_popover(&self, n: &Node, b: &Build<'_>, caret: CaretOf<'_>, out: &mut Vec<El>) {
+    /// Popover `n`: its children on a raised surface anchored to its anchor element, that
+    /// element's caret or highlight, or the text selection, pushed into `out` (after an anchor
+    /// element at that rect when it has one).
+    fn build_popover(&self, n: &Node, b: &Build<'_>, at: AtOf<'_>, out: &mut Vec<El>) {
         let kit = b.kit;
         let p: PopoverProps = Self::props(n);
         let mut content = apply_style(col(), &n.rec.style, kit).children(self.children(n, b));
@@ -628,13 +658,24 @@ impl<S: 'static> EffectView<S> {
         } else {
             rune_kit::popover::raised(kit, content, kit.radius.md)
         };
-        let surface = self
+        let mut surface = self
             .lives
             .bind(apply_motion(surface, &n.rec.style), &n.rec.live);
+        if p.selection == Some(true) {
+            // Its buttons act on the selection: pressing one must not clear it first.
+            surface = surface.keeps_text_selection();
+        }
         let mut anchor = p.anchor.clone();
-        if p.caret == Some(true)
-            && let Some([x, y, w, h]) = caret(&p.anchor)
-        {
+        let rect = if p.caret == Some(true) {
+            at(At::Caret(&p.anchor))
+        } else if p.selection == Some(true) {
+            at(At::Selection)
+        } else if let Some(id) = &p.highlight {
+            at(At::Layout(&highlight_key(&p.anchor, id)))
+        } else {
+            None
+        };
+        if let Some([x, y, w, h]) = rect {
             anchor = caret_key(&n.key);
             out.push(
                 rune::el()
@@ -781,7 +822,14 @@ impl<S: 'static> EffectView<S> {
                         .filter_map(|c| self.nodes.get(c)?.rec.text.as_deref())
                         .collect(),
                 };
-                apply_style(apply_text(text(content), &r.style, kit), &r.style, kit)
+                let t = apply_text(text(content.clone()), &r.style, kit);
+                // `#text` nodes and plain `h.text`s carry no props.
+                let t = if r.props.as_object().is_some_and(|p| !p.is_empty()) {
+                    self.text_ranges(t, n, content, kit)
+                } else {
+                    t
+                };
+                apply_style(t, &r.style, kit)
             }
             Kind::Registered { name } => self.build_registered(n, name, b),
             // Commands draw nothing; `children` skips them, but a virtual row may not.
@@ -790,6 +838,39 @@ impl<S: 'static> EffectView<S> {
                 rune::el()
             }
         }
+    }
+
+    /// `h.text`'s props: selection, highlights, and their events (section 4.9).
+    fn text_ranges(&self, mut t: El, n: &Node, content: String, kit: &Kit) -> El {
+        let p: TextProps = Self::props(n);
+        let emit: Emit<Option<TextRangeSelection>> =
+            Emit::new(n.rec.id, n.key.clone(), n.on.clone(), self.events.clone());
+        for h in p.highlights.iter().flatten() {
+            if let Some(h) = text_highlight(h, emit.key(), &content, kit) {
+                t = t.text_highlight(h);
+            }
+        }
+        if p.selectable != Some(true) {
+            return crate::rich::on_highlight_press::<S, _>(t, &emit);
+        }
+        t = t.selectable(true);
+        if emit.listens("selection") {
+            let (emit, content): (_, Rc<str>) = (emit.clone(), content.into());
+            t = t.on_selection_change(move |_: &mut S, ch, tx: &mut Tx| {
+                if ch.dragging() {
+                    return;
+                }
+                let (emit, content, sel) = (emit.clone(), content.clone(), ch.selection().cloned());
+                tx.read_elements(move |_: &mut S, els, tx| {
+                    let key = emit.key();
+                    let ev = sel.and_then(|s| text_selection(&s, key, &content, els));
+                    if selection_changed(key, ev.as_ref()) {
+                        emit.send_tx("selection", ev, tx);
+                    }
+                });
+            });
+        }
+        crate::rich::on_highlight_press::<S, _>(t, &emit)
     }
 
     /// A scroll viewport around a column of rows Rune lays out only in view (section 4.6). With
@@ -1263,4 +1344,18 @@ pub fn error_card(title: &str, detail: &str, kit: &Kit) -> El {
                 .selectable(true)
                 .wrap(),
         )
+}
+
+/// The box around `rects` (`[x, y, w, h]` each), or `None` when there are none.
+fn bounds(rects: &[[f32; 4]]) -> Option<[f32; 4]> {
+    let first = rects.first()?;
+    let (mut x0, mut y0) = (first[0], first[1]);
+    let (mut x1, mut y1) = (first[0] + first[2], first[1] + first[3]);
+    for r in &rects[1..] {
+        x0 = x0.min(r[0]);
+        y0 = y0.min(r[1]);
+        x1 = x1.max(r[0] + r[2]);
+        y1 = y1.max(r[1] + r[3]);
+    }
+    Some([x0, y0, x1 - x0, y1 - y0])
 }
