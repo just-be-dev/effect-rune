@@ -7,29 +7,36 @@
 //!
 //! The futures run on a plain executor (park until woken), not on tokio: a function that needs a
 //! tokio runtime enters its own (`Handle::block_on`). A blocking function is fine as it is.
+//!
+//! A stream function (`add_stream`) runs the same way for as long as it sends: see
+//! [`crate::stream`].
 
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::Thread;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::stream::{Channel, End, StreamSink};
+
 /// What a host function settles with: a JSON value, or an error message.
 pub type HostResult = Result<serde_json::Value, String>;
 
 type BoxFuture = Pin<Box<dyn Future<Output = HostResult> + Send>>;
 type Handler = Arc<dyn Fn(serde_json::Value) -> BoxFuture + Send + Sync>;
+type StreamHandler = Arc<dyn Fn(serde_json::Value, Arc<Channel>) -> BoxFuture + Send + Sync>;
 
 /// The functions a script may call, by name. Cheap to clone.
 #[derive(Clone, Default)]
 pub struct HostFunctions {
     fns: HashMap<String, Handler>,
+    streams: HashMap<String, StreamHandler>,
 }
 
 impl HostFunctions {
@@ -85,15 +92,94 @@ impl HostFunctions {
         })
     }
 
-    /// The registered names, sorted.
+    /// Adds an async stream function: the script reads what it sends through `sink` as an
+    /// Effect `Stream` (`RuneHostFn.stream(name, { args, item, error })`). It runs on a thread of
+    /// its own until it returns: `Ok(())` completes the script's Stream, `Err(e)` fails it with
+    /// `e` as JSON (the declaration's `error` schema decodes it). When the script stops
+    /// listening, sends fail with [`Closed`](crate::Closed) and the future is dropped at its
+    /// next wake (a pending `sink.send` or `sink.closed()` wakes then).
+    pub fn add_stream<A, T, E, Fut>(
+        mut self,
+        name: impl Into<String>,
+        f: impl Fn(A, StreamSink<T>) -> Fut + Send + Sync + 'static,
+    ) -> Self
+    where
+        A: DeserializeOwned,
+        T: Serialize,
+        E: Serialize,
+        Fut: Future<Output = Result<(), E>> + Send + 'static,
+    {
+        let name = name.into();
+        let f = Arc::new(f);
+        let label = name.clone();
+        let handler: StreamHandler = Arc::new(move |args, channel: Arc<Channel>| {
+            let decoded: Result<A, String> =
+                serde_json::from_value(args).map_err(|e| format!("bad arguments to {label}: {e}"));
+            let fut = decoded.map(|a| f(a, StreamSink::new(channel.clone())));
+            Box::pin(async move {
+                let end = match fut {
+                    Err(message) => End::Broken { message },
+                    Ok(fut) => match fut.await {
+                        Ok(()) => End::Done,
+                        Err(e) => match serde_json::to_value(e) {
+                            Ok(error) => End::Failed { error },
+                            Err(e) => End::Broken {
+                                message: format!("the error did not encode: {e}"),
+                            },
+                        },
+                    },
+                };
+                channel.finish(end);
+                Ok(serde_json::Value::Null)
+            })
+        });
+        self.streams.insert(name, handler);
+        self
+    }
+
+    /// Adds a blocking stream function: it sends with `sink.send_blocking`, which blocks while
+    /// the script is behind, and should return once a send fails with `Closed` (or check
+    /// `sink.is_closed()`, or unblock its read in `sink.on_close`).
+    pub fn add_stream_blocking<A, T, E>(
+        self,
+        name: impl Into<String>,
+        f: impl Fn(A, StreamSink<T>) -> Result<(), E> + Send + Sync + 'static,
+    ) -> Self
+    where
+        A: DeserializeOwned + Send + 'static,
+        T: Serialize + Send + 'static,
+        E: Serialize + Send + 'static,
+    {
+        let f = Arc::new(f);
+        self.add_stream(name, move |a: A, sink: StreamSink<T>| {
+            let f = f.clone();
+            async move { f(a, sink) }
+        })
+    }
+
+    /// The registered names (calls and streams), sorted.
     pub fn names(&self) -> Vec<&str> {
-        let mut v: Vec<&str> = self.fns.keys().map(String::as_str).collect();
+        let mut v: Vec<&str> = self
+            .fns
+            .keys()
+            .chain(self.streams.keys())
+            .map(String::as_str)
+            .collect();
         v.sort_unstable();
         v
     }
 
     pub(crate) fn start(&self, name: &str, args: serde_json::Value) -> Option<BoxFuture> {
         self.fns.get(name).map(|f| f(args))
+    }
+
+    pub(crate) fn start_stream(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+        channel: Arc<Channel>,
+    ) -> Option<BoxFuture> {
+        self.streams.get(name).map(|f| f(args, channel))
     }
 }
 
@@ -130,16 +216,36 @@ pub(crate) fn spawn(
         thread: std::sync::OnceLock::new(),
     });
     let r = running.clone();
+    THREADS.fetch_add(1, Ordering::SeqCst);
     let handle = std::thread::Builder::new()
         .name(format!("effect-host {name}"))
         .spawn(move || {
+            struct Count;
+            impl Drop for Count {
+                fn drop(&mut self) {
+                    THREADS.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            let _count = Count;
             if let Some(result) = block_on(fut, &r.cancelled) {
                 done(result);
             }
         })
-        .map_err(|e| format!("starting a thread for {name}: {e}"))?;
+        .map_err(|e| {
+            THREADS.fetch_sub(1, Ordering::SeqCst);
+            format!("starting a thread for {name}: {e}")
+        })?;
     let _ = running.thread.set(handle.thread().clone());
     Ok(running)
+}
+
+/// Host call and stream threads alive in this process.
+static THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many host function threads (calls and streams) are running in this process: a leak
+/// check for tests.
+pub fn running_host_threads() -> usize {
+    THREADS.load(Ordering::SeqCst)
 }
 
 struct Unpark(Thread);

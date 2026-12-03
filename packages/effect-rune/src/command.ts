@@ -35,10 +35,47 @@ export class RuneHost extends Context.Service<RuneHost, {
    * Returns a function that cancels it (then `done` is never called).
    */
   readonly call: (name: string, args: unknown, done: (ok: boolean, value: unknown) => void) => () => void
+  /**
+   * Opens host stream `name` with `args` (docs/DESIGN.md, "Host streams"). `wake` is called
+   * (on the JS thread) after a pull that found nothing, once there is more. Throws when `name` is
+   * not registered. Optional so hosts that predate streams still type-check; `RuneHostFn.stream`
+   * fails with `HostCallError` without it.
+   */
+  readonly stream?: ((name: string, args: unknown, buffer: StreamBuffer, wake: () => void) => HostStream) | undefined
 }>()("@just-be/effect-rune/RuneHost") {}
 
 /** What a `Live` value holds: a number, or a point for `offset`. */
 export type LiveValue = number | readonly [number, number]
+
+/**
+ * The bounded buffer between a host stream's producer and the script. When it is full,
+ * `suspend` holds the producer back (nothing is lost), `dropping` drops the new value, `sliding`
+ * drops the oldest. Defaults: 256, `suspend`.
+ */
+export interface StreamBuffer {
+  readonly capacity?: number | undefined
+  readonly strategy?: "suspend" | "dropping" | "sliding" | undefined
+}
+
+/** How a host stream ended: its producer returned `Ok`, returned `Err(error)`, or broke. */
+export type StreamEnd =
+  | { readonly _tag: "Done" }
+  | { readonly _tag: "Failed"; readonly error: unknown }
+  | { readonly _tag: "Broken"; readonly message: string }
+
+/** One pull: everything buffered, and the end once nothing is left before it. */
+export interface StreamBatch {
+  readonly items: ReadonlyArray<unknown>
+  readonly end?: StreamEnd | undefined
+}
+
+/** An open host stream. */
+export interface HostStream {
+  /** Takes what arrived. No items and no end arms the stream's `wake`. */
+  readonly pull: () => StreamBatch
+  /** Stops listening: the producer's sends fail from now on. */
+  readonly close: () => void
+}
 
 declare module "effect/ui/Command" {
   interface FrameworkServices {

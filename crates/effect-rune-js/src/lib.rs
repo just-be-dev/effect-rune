@@ -24,10 +24,12 @@ use rune::AppHandle;
 
 mod host;
 mod sourcemap;
+mod stream;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use host::{HostFunctions, HostResult};
+pub use host::{HostFunctions, HostResult, running_host_threads};
+pub use stream::{Buffer, Closed, Strategy, StreamSink};
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// `URL`, `URLSearchParams`, `AbortController` for Effect's HTTP client.
@@ -195,6 +197,8 @@ enum In {
     Event(Event),
     /// A host function's call settled.
     Reply(u32, HostResult),
+    /// A host stream the script waits on has values (or ended).
+    StreamWake(u32),
     /// Evaluate these parts again and swap their components in ([`Reloader::hot`]).
     Reload(Script, mpsc::Sender<Result<bool, String>>),
     Shutdown,
@@ -346,6 +350,9 @@ struct Shared {
 /// Host function calls in flight, by the script's call id.
 type Calls = Rc<RefCell<HashMap<u32, Arc<host::Running>>>>;
 
+/// Open host streams, by the script's stream id: the buffer and the producer's thread.
+type Streams = Rc<RefCell<HashMap<u32, (Arc<stream::Channel>, Arc<host::Running>)>>>;
+
 /// The `effect-js` thread's state, all of it `!Send` and living on that thread.
 struct Js<F> {
     rt: Runtime,
@@ -354,6 +361,7 @@ struct Js<F> {
     deadline: Rc<Cell<Option<Instant>>>,
     out: Rc<RefCell<Vec<Outbound>>>,
     calls: Calls,
+    streams: Streams,
     options: Options,
     sink: F,
     last_seq: u64,
@@ -368,7 +376,7 @@ fn js_thread(
 ) {
     let drain = |rx: &mpsc::Receiver<In>| loop {
         match rx.recv() {
-            Ok(In::Event(_) | In::Reply(..)) => {}
+            Ok(In::Event(_) | In::Reply(..) | In::StreamWake(_)) => {}
             Ok(In::Reload(_, done)) => {
                 let _ = done.send(Err("the script is not running".into()));
             }
@@ -404,6 +412,7 @@ fn js_thread(
                 js.flush(Some(id));
             }
             In::Reply(call, result) => js.reply(call, result),
+            In::StreamWake(id) => js.wake_stream(id),
             In::Reload(app, done) => {
                 let r = js.reload(&app);
                 let _ = done.send(r);
@@ -444,6 +453,7 @@ impl<F: FnMut(Outbound)> Js<F> {
             deadline,
             out: Rc::default(),
             calls: Rc::default(),
+            streams: Rc::default(),
             options,
             sink,
             last_seq: 0,
@@ -467,6 +477,7 @@ impl<F: FnMut(Outbound)> Js<F> {
         let log = self.options.log.clone();
         let out = self.out.clone();
         let calls = self.calls.clone();
+        let streams = self.streams.clone();
         let fns = self.options.host.clone();
         let hot_mount = self.options.hot;
         self.arm(self.options.startup_limit);
@@ -502,6 +513,7 @@ impl<F: FnMut(Outbound)> Js<F> {
                         Ok::<_, rquickjs::Error>(())
                     })?,
                 )?;
+                stream_bridge(&ctx, &bridge, &shared.inbox, &streams, &fns)?;
                 let (inbox, c) = (shared.inbox.clone(), calls.clone());
                 bridge.set(
                     "call",
@@ -717,6 +729,33 @@ impl<F: FnMut(Outbound)> Js<F> {
         self.flush(None);
     }
 
+    /// Wakes the script's pull on stream `id` through `__rune.wakeStream(id)`, unless it was
+    /// closed, then runs what that queued (the batch's items, through the Stream's consumers) and
+    /// posts its commits.
+    fn wake_stream(&mut self, id: u32) {
+        if !self.streams.borrow().contains_key(&id) {
+            return;
+        }
+        self.arm(self.options.time_limit);
+        let log = self.options.log.clone();
+        self.ctx.with(|ctx| {
+            let call = || -> rquickjs::Result<()> {
+                let rune: Object = ctx.globals().get("__rune")?;
+                let wake: Function = rune.get("wakeStream")?;
+                wake.call::<_, ()>((id,))
+            };
+            if let Err(err) = call() {
+                log(
+                    Level::Error,
+                    &format!("waking stream {id}: {}", caught(&ctx, err)),
+                );
+            }
+        });
+        self.disarm();
+        self.settle();
+        self.flush(None);
+    }
+
     /// Posts what the adapter sent since the last flush. After an input event, a turn that
     /// committed nothing still answers it with an empty commit so the held frame is released.
     fn flush(&mut self, replying_to: Option<u32>) {
@@ -741,6 +780,10 @@ impl<F: FnMut(Outbound)> Js<F> {
     /// Runs the adapter's `__rune.close()` and waits for the promise it returns.
     fn close(&mut self) {
         for (_, r) in self.calls.borrow_mut().drain() {
+            r.cancel();
+        }
+        for (_, (channel, r)) in self.streams.borrow_mut().drain() {
+            channel.close();
             r.cancel();
         }
         self.arm(self.options.shutdown_timeout);
@@ -794,6 +837,89 @@ impl<F: FnMut(Outbound)> Js<F> {
             }
         }
     }
+}
+
+/// `__rune_host.streamOpen/streamPull/streamClose` (host streams, see [`stream`]).
+fn stream_bridge<'js>(
+    ctx: &Ctx<'js>,
+    bridge: &Object<'js>,
+    inbox: &mpsc::Sender<In>,
+    streams: &Streams,
+    fns: &HostFunctions,
+) -> rquickjs::Result<()> {
+    let (inbox, s, fns) = (inbox.clone(), streams.clone(), fns.clone());
+    bridge.set(
+        "streamOpen",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'_>, name: String, id: u32, args: Value<'_>, buffer: Value<'_>| {
+                let args: serde_json::Value = decode(&ctx, args, "host stream")?;
+                let buffer: stream::Buffer = if buffer.is_null() || buffer.is_undefined() {
+                    stream::Buffer::default()
+                } else {
+                    decode(&ctx, buffer, "stream buffer")?
+                };
+                let inbox = inbox.clone();
+                let channel = stream::Channel::new(buffer, move || {
+                    let _ = inbox.send(In::StreamWake(id));
+                });
+                let Some(fut) = fns.start_stream(&name, args, channel.clone()) else {
+                    return Err(Exception::throw_reference(
+                        &ctx,
+                        &format!("effect-rune: no host stream {name:?}"),
+                    ));
+                };
+                let running = host::spawn(&name, fut, |_| {})
+                    .map_err(|e| Exception::throw_internal(&ctx, &e))?;
+                s.borrow_mut().insert(id, (channel, running));
+                Ok::<_, rquickjs::Error>(())
+            },
+        )?,
+    )?;
+    bridge.set(
+        "streamPull",
+        Function::new(ctx.clone(), pull_fn(streams.clone()))?,
+    )?;
+    let s = streams.clone();
+    bridge.set(
+        "streamClose",
+        Function::new(ctx.clone(), move |id: u32| {
+            let removed = s.borrow_mut().remove(&id);
+            if let Some((channel, running)) = removed {
+                channel.close();
+                running.cancel();
+            }
+        })?,
+    )
+}
+
+fn pull_fn(streams: Streams) -> impl for<'js> Fn(Ctx<'js>, u32) -> rquickjs::Result<Object<'js>> {
+    move |ctx, id| pull_batch(ctx, &streams, id)
+}
+
+/// `{ items, end }`: what stream `id` buffered, and how it ended once nothing is left.
+fn pull_batch<'js>(ctx: Ctx<'js>, streams: &Streams, id: u32) -> rquickjs::Result<Object<'js>> {
+    let pulled = streams.borrow().get(&id).map(|(c, _)| c.pull());
+    let (items, end) = pulled.unwrap_or_else(|| {
+        let message = "the stream is closed".to_owned();
+        (Vec::new(), Some(stream::End::Broken { message }))
+    });
+    let to_js =
+        |e: rquickjs_serde::Error| Exception::throw_type(&ctx, &format!("effect-rune: {e}"));
+    let array = rquickjs::Array::new(ctx.clone())?;
+    for (i, v) in items.iter().enumerate() {
+        array.set(i, rquickjs_serde::to_value(ctx.clone(), v).map_err(to_js)?)?;
+    }
+    let batch = Object::new(ctx.clone())?;
+    batch.set("items", array)?;
+    match end {
+        Some(e) => batch.set(
+            "end",
+            rquickjs_serde::to_value(ctx.clone(), &e).map_err(to_js)?,
+        )?,
+        None => batch.set("end", rquickjs::Undefined)?,
+    }
+    Ok(batch)
 }
 
 /// A loaded part: its name, source and parsed source map.
