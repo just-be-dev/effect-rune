@@ -315,7 +315,12 @@ The first five are button, text field, toggle, slider and list; the rest follow 
 | `kit.slider` | `rune_kit::Slider` | controlled `value`, `range`, `step`, `change: number` |
 | `kit.textField` | `rune::text_input(&TextEdit, ..)` via Kit's field | controlled `value`, `change: string`, `submit` |
 | `kit.list` | `rune_kit::List` (optional search, grouped rows, active and selected row) | items, controlled `selected`, `select`, `activate`; large lists use `virtualList` inside |
-| `kit.checkbox`, `kit.segmented`, `kit.select`, `kit.tabs`, … | rune-kit components, added after the first five | each is one registration |
+| `kit.listRow` | `rune_kit::SidebarRow` | `label`, `subtitle`, `detail`, `icon` (typed `IconName`), `badge`, `badgeTone`, `status`, `selected`, `depth`; `select`, `close` |
+| `kit.checkbox` | `rune_kit::Checkbox` | controlled `checked`, `indeterminate`, `label`, `description`; `change: boolean` |
+| `kit.segmented`, `kit.tabs` | `rune_kit::SegmentedControl` (`as_tabs`) | typed `options` (`value`, `label`, `icon`, `help`, `shortcut`, `badge`), controlled `value`; `change: string` |
+| `kit.select` | `rune_kit::Select` | typed `options`, controlled `value`, `appearance`; `change: string` (the listbox's open flag is Rust-side state; see "Stateful registrations" in M3 as built) |
+| `kit.sheet` | `rune_kit::Dialog` | controlled `open`, `title`, children are the body; `close` |
+| `kit.splitView` | `rune_kit::SplitView` | `sidebar`/`inspector` panes (`width`, `open`, `min`, `max`); children `[sidebar?, main, inspector?]`; `resize: PaneChange` |
 | `defineRuneView(name)` | app registration (section 5) | |
 
 ### 4.3 Controlled inputs across a thread
@@ -787,6 +792,25 @@ effect-rune/
   text is a controlled `value` like a text field's. Events: `select` (row index), `change` (search
   text). Filtering is the Model's job. Kit keys the rows `item{i}` and the field `input`.
   It is for short lists; long ones are a `virtualList`.
+- **Kit breadth** (`kit.listRow`, `checkbox`, `segmented`, `tabs`, `select`, `sheet`,
+  `splitView`; `examples/app-shell` uses all of them). Props and events are the typed
+  `protocol/*Props.ts` (ts-rs). Icons are the `IconName` union, the glyphs rune-kit ships; a row's
+  status is `busy | attention | unread`. `secure: true` on `kit.textField` masks the text and
+  disables copy, with the controlled-input protocol unchanged.
+- **Stateful registrations.** Some state is the UI thread's, not JS's: whether a select's
+  listbox is open, a pane's width while the user drags it. `Registration::stateful(name,
+  container, overlay, build)` gives the build a `Ctx` with that node's `NodeState` (kept in
+  `EffectView` beside the text inputs, dropped with the node), the `Emit`, the children and the
+  window's overlay `layer`. Overlay registrations (`select`, `sheet`) build twice: in the tree
+  they draw nothing (a trigger for `select`), and `EffectView::view` builds them again outside any
+  memo into the window's layer (`rune_kit::root(base, layers)`), so a popup sits above the whole
+  window and Rune's modal focus trap and Escape handling apply. A sheet's `open` is JS's
+  (controlled): Escape, the close button and an outside press send `close` and the sheet stays
+  until the Model answers. A select's `value` is JS's too; its open flag is not.
+- **Pane layout is reported, not driven.** `splitView` panes take `width`, `open`, `min`, `max`
+  as props. Rune owns the width while a drag is in flight and nothing is sent mid-drag; once it
+  settles (and on a toggle), `resize` carries `{ pane, width, open }`. Setting the same values
+  back is a no-op (no echo); setting different ones applies.  `title` goes in the title band.
 - **Motion (4.7) as built.** Per node: `enter`/`exit` take rune-luau strings (`fade[:o]`,
   `scale[:s]`, `slide-up|down|left|right[:pts]`, `blur[:sigma]`, `spring:<secs>[:<bounce>]`,
   `none`); a string that does not parse is logged and the node renders without it. `matched: id`

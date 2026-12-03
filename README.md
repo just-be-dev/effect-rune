@@ -71,7 +71,7 @@ Packaged apps can post notifications with `RuneNotify` (`post`, `remove`, `permi
 
 ```sh
 mise install && bun install
-cargo run -p feed --release      # or: counter, form, presets
+cargo run -p feed --release      # or: counter, form, presets, app-shell
 ```
 
 The TS app (`examples/counter/app.ts`) is plain `effect/ui`, written with the
@@ -90,6 +90,7 @@ its own thread; Rune draws it natively.
 | `examples/counter-ios` | The counter as an iOS app: `staticlib` crate + Xcode project (`ios/`) with an XCUITest |
 | `examples/presets` | App registrations (leaf + container), Kit token styles; lifetime and failure fixtures |
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
+| `examples/app-shell` | Kit breadth: split view, rich rows in a `virtualList`, tabs, checkbox, settings sheet with segmented, select and a secure field |
 | `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
 | `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |

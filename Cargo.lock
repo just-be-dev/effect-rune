@@ -176,6 +176,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-shell"
+version = "0.2.0"
+dependencies = [
+ "effect-rune",
+ "effect-rune-build",
+ "effect-rune-js",
+ "rune",
+]
+
+[[package]]
 name = "ar_archive_writer"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
