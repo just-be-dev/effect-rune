@@ -4,86 +4,98 @@ use rune::{Color, El, ScrollSpec, TextStyle};
 use rune_kit::Kit;
 
 use crate::protocol::{
-    Align, Cursor, Elevation, Font, Justify, Radius, RadiusToken, Scroll, Size, Style, TextAlign,
-    Weight,
+    Align, ColorToken, Cursor, Elevation, Font, Justify, Radius, RadiusToken, Scroll, Size, Style,
+    TextAlign, TextWrap, Weight, Wrap,
 };
 
-/// Resolves a color prop: `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, a short token (`"text"`,
-/// `"muted"`, `"accent"`, `"card"`, …) or any `Palette` field name (`"layer_02"`,
-/// `"border_strong"`; camelCase works too).
+/// Resolves a color prop: `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, or a [`ColorToken`] by name
+/// (`"text"`, `"muted"`, `"layer02"`, `"borderStrong"`, ...). Untyped JS may also spell a token in
+/// snake_case (`"layer_02"`) or use `"background"` / `"surface"`.
 pub fn resolve_color(name: &str, kit: &Kit) -> Option<Color> {
     if name.starts_with('#') {
         return rune::color::hex(name);
     }
-    let c = &kit.c;
-    let snake = to_snake(name);
-    Some(match snake.as_str() {
-        // Short tokens first.
-        "bg" | "background" => c.bg_base,
-        "card" | "surface" => c.layer_01,
-        "text" => c.text_base,
-        "muted" => c.text_muted,
-        "faint" => c.text_faint,
-        "accent" => c.bg_accent,
-        "border" => c.border_base,
-        "danger" => c.danger.fg,
-        "warning" => c.warning.fg,
-        "success" => c.success.fg,
-        // Palette fields by name.
-        "page" => c.page,
-        "bg_base" => c.bg_base,
-        "bg_deep" => c.bg_deep,
-        "layer_01" => c.layer_01,
-        "layer_02" => c.layer_02,
-        "layer_03" => c.layer_03,
-        "layer_04" => c.layer_04,
-        "bg_inverse" => c.bg_inverse,
-        "bg_contrast" => c.bg_contrast,
-        "bg_accent" => c.bg_accent,
-        "text_base" => c.text_base,
-        "text_muted" => c.text_muted,
-        "text_faint" => c.text_faint,
-        "text_inverse" => c.text_inverse,
-        "text_contrast" => c.text_contrast,
-        "text_accent" => c.text_accent,
-        "text_strong" => c.text_strong,
-        "icon_base" => c.icon_base,
-        "icon_muted" => c.icon_muted,
-        "icon_accent" => c.icon_accent,
-        "border_muted" => c.border_muted,
-        "border_base" => c.border_base,
-        "border_strong" => c.border_strong,
-        "border_weak" => c.border_weak,
-        "surface_base" => c.surface_base,
-        "surface_weak" => c.surface_weak,
-        "surface_raised" => c.surface_raised,
-        "surface_float" => c.surface_float,
-        "hover" => c.hover,
-        "pressed" => c.pressed,
-        "scrim" => c.scrim,
-        "white" => c.white,
-        "black" => c.black,
-        _ => return None,
+    Some(token(name)?.paint(kit))
+}
+
+/// The token a name spells, exactly or in a lenient spelling.
+fn token(name: &str) -> Option<ColorToken> {
+    let parse =
+        |n: &str| serde_json::from_value::<ColorToken>(serde_json::Value::String(n.into())).ok();
+    parse(name).or_else(|| match name {
+        "background" => Some(ColorToken::Bg),
+        "surface" => Some(ColorToken::Card),
+        _ => parse(&to_camel(name)),
     })
 }
 
-fn to_snake(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 4);
-    let mut prev_alpha = false;
+impl ColorToken {
+    /// The Kit color. Exhaustive: a new token cannot be added without a color.
+    pub fn paint(self, kit: &Kit) -> Color {
+        let c = &kit.c;
+        match self {
+            ColorToken::Bg => c.bg_base,
+            ColorToken::Card => c.layer_01,
+            ColorToken::Text => c.text_base,
+            ColorToken::Muted => c.text_muted,
+            ColorToken::Faint => c.text_faint,
+            ColorToken::Accent => c.bg_accent,
+            ColorToken::Border => c.border_base,
+            ColorToken::Danger => c.danger.fg,
+            ColorToken::Warning => c.warning.fg,
+            ColorToken::Success => c.success.fg,
+            ColorToken::Page => c.page,
+            ColorToken::BgBase => c.bg_base,
+            ColorToken::BgDeep => c.bg_deep,
+            ColorToken::Layer01 => c.layer_01,
+            ColorToken::Layer02 => c.layer_02,
+            ColorToken::Layer03 => c.layer_03,
+            ColorToken::Layer04 => c.layer_04,
+            ColorToken::BgInverse => c.bg_inverse,
+            ColorToken::BgContrast => c.bg_contrast,
+            ColorToken::BgAccent => c.bg_accent,
+            ColorToken::TextBase => c.text_base,
+            ColorToken::TextMuted => c.text_muted,
+            ColorToken::TextFaint => c.text_faint,
+            ColorToken::TextInverse => c.text_inverse,
+            ColorToken::TextContrast => c.text_contrast,
+            ColorToken::TextAccent => c.text_accent,
+            ColorToken::TextStrong => c.text_strong,
+            ColorToken::IconBase => c.icon_base,
+            ColorToken::IconMuted => c.icon_muted,
+            ColorToken::IconAccent => c.icon_accent,
+            ColorToken::BorderMuted => c.border_muted,
+            ColorToken::BorderBase => c.border_base,
+            ColorToken::BorderStrong => c.border_strong,
+            ColorToken::BorderWeak => c.border_weak,
+            ColorToken::SurfaceBase => c.surface_base,
+            ColorToken::SurfaceWeak => c.surface_weak,
+            ColorToken::SurfaceRaised => c.surface_raised,
+            ColorToken::SurfaceFloat => c.surface_float,
+            ColorToken::Hover => c.hover,
+            ColorToken::Pressed => c.pressed,
+            ColorToken::Scrim => c.scrim,
+            ColorToken::White => c.white,
+            ColorToken::Black => c.black,
+        }
+    }
+}
+
+/// `layer_02` → `layer02`, `border_strong` → `borderStrong`.
+fn to_camel(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut up = false;
     for ch in name.chars() {
-        if ch.is_ascii_uppercase() {
-            out.push('_');
-            out.push(ch.to_ascii_lowercase());
-        } else if ch.is_ascii_digit() && prev_alpha {
-            out.push('_');
-            out.push(ch);
+        if ch == '_' {
+            up = true;
+        } else if up {
+            out.push(ch.to_ascii_uppercase());
+            up = false;
         } else {
             out.push(ch);
         }
-        prev_alpha = ch.is_ascii_alphabetic();
     }
-    // `layer01` → `layer_01`, but `layer_01` stays.
-    out.replace("__", "_")
+    out
 }
 
 fn color(name: &str, kit: &Kit) -> Option<Color> {
@@ -149,7 +161,7 @@ pub fn apply_style(mut el: El, s: &Style, kit: &Kit) -> El {
             Justify::Evenly => el.justify_evenly(),
         };
     }
-    if s.wrap == Some(true) {
+    if s.wrap == Some(Wrap::Flag(true)) {
         el = el.flex_wrap();
     }
     if let Some(axes) = s.scroll {
@@ -340,6 +352,12 @@ pub(crate) fn text_color(s: &Style, kit: &Kit) -> Color {
 /// The text-only props: font, color, line limit, alignment, truncation, selection.
 pub(crate) fn apply_text(mut t: El, s: &Style, kit: &Kit) -> El {
     t = t.font(text_font(s, kit)).color(text_color(s, kit));
+    // Text wraps at its container's width unless told otherwise.
+    t = match s.wrap {
+        Some(Wrap::Flag(false) | Wrap::Text(TextWrap::None)) => t.nowrap(),
+        Some(Wrap::Text(TextWrap::Anywhere)) => t.wrap_anywhere(),
+        Some(Wrap::Flag(true) | Wrap::Text(TextWrap::Word)) | None => t.wrap(),
+    };
     if let Some(l) = s.lines {
         t = t.max_lines(l as usize);
     }
@@ -372,6 +390,39 @@ mod tests {
         assert_eq!(resolve_color("borderStrong", &k), Some(k.c.border_strong));
         assert!(resolve_color("#ff0000", &k).is_some());
         assert_eq!(resolve_color("nope", &k), None);
+        assert_eq!(resolve_color("fg", &k), None);
+        assert_eq!(resolve_color("background", &k), Some(k.c.bg_base));
+    }
+
+    #[test]
+    fn every_token_resolves_by_its_wire_name() {
+        let k = Kit::neutral(true);
+        let all: Vec<ColorToken> = serde_json::from_str(
+            &serde_json::to_string(&[
+                "bg",
+                "card",
+                "text",
+                "muted",
+                "faint",
+                "accent",
+                "border",
+                "danger",
+                "warning",
+                "success",
+                "page",
+                "bgBase",
+                "layer01",
+                "borderStrong",
+                "textStrong",
+                "scrim",
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        for t in all {
+            let name = serde_json::to_value(t).unwrap();
+            assert_eq!(resolve_color(name.as_str().unwrap(), &k), Some(t.paint(&k)));
+        }
     }
 
     #[test]

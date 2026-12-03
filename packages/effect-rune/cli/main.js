@@ -11,6 +11,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { bundle, devBundle } from "./bundle.js"
 import { init } from "./init.js"
+import { chooseRunner } from "./runner.js"
 import { appMeta, FORMATS, packageApp } from "./package.js"
 import { hostPlatform, PLATFORMS, runnerExe } from "./platform.js"
 
@@ -129,18 +130,19 @@ const windowArgs = (config, flags) => {
 const platformPackage = () => `@just-be/effect-rune-${hostPlatform()}`
 
 /**
- * Which runner binary to start: `--runner`, `EFFECT_RUNE_RUNNER`, `"effectRune.runner"` (a
- * binary, or a crate folder built with cargo), the platform package, or (in this repo) the
- * workspace build.
- * @param {string | undefined} custom
- * @param {string} base folder `custom` is relative to
+ * Which runner binary to start, in this order: `--runner`, the `EFFECT_RUNE_RUNNER` environment
+ * variable (an explicit override, so it beats the app's own setting), `"effectRune.runner"` in
+ * package.json (a binary, or a crate folder built with cargo), the platform package, or (in this
+ * repo) the workspace build.
+ * @param {unknown} flag the `--runner` value
+ * @param {unknown} config `"effectRune.runner"`
+ * @param {string} root the app's folder
  * @returns {{ path: string, checkVersion: boolean }}
  */
-const findRunner = (custom, base) => {
-  const fromEnv = process.env.EFFECT_RUNE_RUNNER
-  if (custom === undefined && fromEnv !== undefined && fromEnv !== "") custom = fromEnv
-  if (custom !== undefined) {
-    const p = path.resolve(base, custom)
+const findRunner = (flag, config, root) => {
+  const chosen = chooseRunner({ flag, env: process.env.EFFECT_RUNE_RUNNER, config }, { cwd: process.cwd(), root })
+  if (chosen !== undefined) {
+    const p = chosen.path
     if (fs.existsSync(path.join(p, "Cargo.toml"))) return { path: cargoBuild(p), checkVersion: false }
     if (!fs.existsSync(p)) throw new Exit(`no runner at ${p}`)
     return { path: p, checkVersion: false }
@@ -223,10 +225,7 @@ const run = async argv => {
   const watch = flags.watch === true
   if (watch && flags.prod === true) throw new Exit("--watch and --prod do not go together", 2)
 
-  const runner = findRunner(
-    typeof flags.runner === "string" ? flags.runner : /** @type {string | undefined} */ (config.runner),
-    typeof flags.runner === "string" ? process.cwd() : root
-  )
+  const runner = findRunner(flags.runner, config.runner, root)
   if (runner.checkVersion) {
     const v = runnerVersion(runner.path)
     if (v.version !== pkg.version) {
@@ -322,10 +321,7 @@ const packageCommand = async argv => {
   } catch (e) {
     throw new Exit(e instanceof Error ? e.message : String(e))
   }
-  const runner = findRunner(
-    typeof flags.runner === "string" ? flags.runner : /** @type {string | undefined} */ (config.runner),
-    typeof flags.runner === "string" ? process.cwd() : root
-  )
+  const runner = findRunner(flags.runner, config.runner, root)
   if (runner.checkVersion) {
     const v = runnerVersion(runner.path)
     if (v.version !== pkg.version) throw new Exit(`the runner is ${v.version} but @just-be/effect-rune is ${pkg.version}; reinstall so they match`)
@@ -377,7 +373,7 @@ const main = async argv => {
     case "version": {
       process.stdout.write(`@just-be/effect-rune ${pkg.version}\n`)
       try {
-        const r = findRunner(undefined, process.cwd())
+        const r = findRunner(undefined, undefined, process.cwd())
         const v = runnerVersion(r.path)
         process.stdout.write(`runner ${v.version} (protocol ${v.protocol}) at ${r.path}\n`)
       } catch (e) {

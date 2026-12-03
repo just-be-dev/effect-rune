@@ -31,12 +31,22 @@ and install `dist/npm/just-be-effect-rune-<version>.tgz` plus the platform tarba
 (or `--title`, `--size 520x640`, ...). Services are Effects from `@just-be/effect-rune`:
 `RuneHttp`, `RunePrefs` (and a `KeyValueStore` layer), `RuneFiles`, `RuneShell`,
 `RuneClipboard`. An app that needs its own Rust view or host function adds a custom runner with
-`npx effect-rune init --rust` (`effectRune.runner` points `run` at the crate).
+`npx effect-rune init --rust` (`effectRune.runner` points `run` at the crate). Runner order: `--runner`, then the
+`EFFECT_RUNE_RUNNER` env var (an explicit override, so it beats `package.json`), then
+`effectRune.runner`, then the installed platform package.
 
 ```sh
 # in this repo, against the locally built runner:
 cargo build -p effect-rune-runner && cd examples/todo-ts && bun run dev
 ```
+
+### Text and colors
+
+`h.text` wraps at its container's width. `style({ wrap })` is `"word"` (default), `"anywhere"`
+(also breaks inside long URLs, paths and hashes) or `"none"` (one line); `lines: n` clamps with an
+ellipsis and `truncate: true` is one line with an ellipsis. Colors (`color`, `fill`,
+`borderColor`) are Kit tokens (`"text"`, `"muted"`, `"accent"`, `"card"`, `"layer02"`, ...; the
+`ColorToken` type is generated from Rust) or `#rrggbb` hex; an unknown token is a type error.
 
 ### Packaging an app
 

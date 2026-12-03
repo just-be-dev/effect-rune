@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use effect_rune::protocol::{Commit, Hello, Kind, Motion, NodeRecord, ROOT, Style};
+use effect_rune::protocol::{Commit, Hello, Kind, Motion, NodeRecord, ROOT, Style, TextWrap, Wrap};
 use effect_rune::{EffectView, Event, EventSender, Outbound, PROTOCOL_VERSION, Registry, Status};
 use rune::{Cx, El, Env, Runtime};
 use serde_json::json;
@@ -289,4 +289,113 @@ fn commits_round_trip_through_json() {
     )
     .unwrap();
     assert_eq!(minimal.upsert[0].children, Vec::<u32>::new());
+}
+
+/// Heights of text elements in a 160-wide column, by the `wrap` / `lines` / `truncate` they ask for.
+fn text_heights(styles: Vec<(&str, Style)>) -> Vec<f32> {
+    let (mut rt, _) = runtime();
+    let mut nodes = vec![rec(ROOT, Kind::Root, vec![1])];
+    let mut col = rec(1, Kind::Col, (2..2 + styles.len() as u32).collect());
+    col.style.w = Some(effect_rune::protocol::Size::Points(160.0));
+    nodes.push(col);
+    for (i, (content, style)) in styles.iter().enumerate() {
+        nodes.push(NodeRecord {
+            style: style.clone(),
+            ..text(2 + i as u32, content)
+        });
+    }
+    apply(&mut rt, commit(1, nodes, vec![]));
+    styles
+        .iter()
+        .map(|(content, _)| {
+            let e = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.text.as_deref() == Some(content))
+                .expect("text laid out");
+            e.rect[3]
+        })
+        .collect()
+}
+
+fn with(f: impl FnOnce(&mut Style)) -> Style {
+    let mut s = Style::default();
+    f(&mut s);
+    s
+}
+
+const PROSE: &str = "the quick brown fox jumps over the lazy dog and keeps on running far away";
+const PATH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn text_wraps_to_its_container_by_default() {
+    let one = text_heights(vec![("short", Style::default())])[0];
+    let h = text_heights(vec![
+        (PROSE, Style::default()),
+        (
+            PROSE.trim_end_matches('y'),
+            with(|s| s.wrap = Some(Wrap::Text(TextWrap::None))),
+        ),
+        (
+            "the quick brown fox jumps over the lazy dog and keeps on running far awa",
+            with(|s| s.wrap = Some(Wrap::Flag(false))),
+        ),
+        (
+            "the quick brown fox jumps over the lazy dog and keeps on running far aw",
+            with(|s| s.lines = Some(2)),
+        ),
+        (
+            "the quick brown fox jumps over the lazy dog and keeps on running far a",
+            with(|s| s.truncate = Some(true)),
+        ),
+    ]);
+    assert!(
+        h[0] >= one * 3.0,
+        "wrapped prose is several lines: {h:?} vs {one}"
+    );
+    assert!(
+        (h[1] - one).abs() < 0.5,
+        "wrap none is one line: {h:?} vs {one}"
+    );
+    assert!(
+        (h[2] - one).abs() < 0.5,
+        "wrap false is one line: {h:?} vs {one}"
+    );
+    assert!(
+        (h[3] - one * 2.0).abs() < 1.0,
+        "lines: 2 clamps to two lines: {h:?} vs {one}"
+    );
+    assert!(
+        (h[4] - one).abs() < 0.5,
+        "truncate is one line: {h:?} vs {one}"
+    );
+}
+
+#[test]
+fn wrap_anywhere_breaks_inside_long_words() {
+    let one = text_heights(vec![("short", Style::default())])[0];
+    let h = text_heights(vec![
+        (PATH, with(|s| s.wrap = Some(Wrap::Text(TextWrap::Word)))),
+        (
+            &PATH[2..],
+            with(|s| s.wrap = Some(Wrap::Text(TextWrap::Anywhere))),
+        ),
+    ]);
+    assert!(
+        h[0] <= one + 0.5,
+        "a word wider than the line stays on one line: {h:?} vs {one}"
+    );
+    assert!(
+        h[1] >= one * 2.0,
+        "anywhere breaks the hash across lines: {h:?} vs {one}"
+    );
+}
+
+#[test]
+fn wrap_decodes_as_flag_or_mode() {
+    let s: Style = serde_json::from_value(json!({ "wrap": "anywhere", "color": "fg" })).unwrap();
+    assert_eq!(s.wrap, Some(Wrap::Text(TextWrap::Anywhere)));
+    let s: Style = serde_json::from_value(json!({ "wrap": true })).unwrap();
+    assert_eq!(s.wrap, Some(Wrap::Flag(true)));
+    assert!(serde_json::from_value::<Style>(json!({ "wrap": "sideways" })).is_err());
 }
