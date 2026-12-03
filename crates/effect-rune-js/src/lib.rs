@@ -783,8 +783,9 @@ impl<F: FnMut(Outbound)> Js<F> {
             r.cancel();
         }
         for (_, (channel, r)) in self.streams.borrow_mut().drain() {
-            channel.close();
+            // Cancel first: a producer woken by the close is then dropped, not polled on.
             r.cancel();
+            channel.close();
         }
         self.arm(self.options.shutdown_timeout);
         let pending = self.ctx.with(|ctx| {
@@ -886,8 +887,11 @@ fn stream_bridge<'js>(
         Function::new(ctx.clone(), move |id: u32| {
             let removed = s.borrow_mut().remove(&id);
             if let Some((channel, running)) = removed {
-                channel.close();
+                // Cancel first: an async producer the close wakes is then dropped at that wake,
+                // instead of being polled past its `sink.closed()` (a blocking one is inside a
+                // poll already, and the close unblocks its send).
                 running.cancel();
+                channel.close();
             }
         })?,
     )
