@@ -1,0 +1,1 @@
+{ "name": "node-transport-spike", "private": true, "type": "module", "dependencies": { "msgpackr": "1.11.5" } }

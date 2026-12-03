@@ -52,3 +52,27 @@ cargo run --release -- /tmp/effect-swiftui/dist/counter.js
 | `lifetime.js`: scoped acquire/release across root replacement, `Effect.sleep` in finalizer | correct order | harness did not find button (not investigated) |
 | `failures.js`: child command dies, parent shows fallback | correct (`Child unavailable`) | not run |
 | Cross-compiles to `aarch64-apple-ios` | yes (`bindgen` feature, set deployment target) | not tried |
+
+## `node-transport`: the app's JS in a Node or Bun child process
+
+Behind [`docs/design/node-backend.md`](../docs/design/node-backend.md). The Rust binary spawns
+`node` or `bun` on `peer.mjs`, which installs a `__rune` bridge that speaks length-prefixed
+(u32 LE + body) JSON or MessagePack over stdio, a Unix socket or loopback TCP, then imports an
+effect-rune IIFE bundle. Rust finds the counter's `increment` button in the mount commit and
+presses it, timing each event → reply commit round trip. `quickjs` runs the same bundle on
+`effect-rune-js` in process for comparison; `echo` answers each event with a fixed commit and no
+Effect (the transport floor, and big commits).
+
+```sh
+cd spikes/node-transport && npm install && cargo build --release
+node ../../packages/effect-rune/cli/main.js bundle ../../examples/counter/main.ts -o out/counter.js
+B=target/release/node-transport
+$B quickjs out/counter.js 1000
+$B app node uds json out/counter.js 1000          # node|bun, stdio|uds|tcp, json|msgpack
+node make-fixtures.mjs                             # after one `app` run: out/commit-{1000,10000}.json
+$B echo bun uds json out/commit-1000.json 300
+node --expose-gc rss.mjs out/counter.js; bun rss.mjs out/counter.js
+```
+
+Results (M1-class Mac, release, Node 24.22.1, Bun 1.3.1, 1000 presses after 50 warm-up) are in
+the design doc's section 3.
