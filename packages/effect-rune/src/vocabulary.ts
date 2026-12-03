@@ -14,11 +14,18 @@ import type { RuneNode } from "./adapter.ts"
 import * as Schema from "effect/Schema"
 import type {
   ButtonProps,
+  CheckboxProps,
   ErrorCardProps,
   ListProps,
+  ListRowProps,
   LiveBinding,
   LiveProp,
+  PaneChange,
+  SegmentedProps,
+  SelectProps,
+  SheetProps,
   SliderProps,
+  SplitViewProps,
   SpringSpec,
   Style,
   TextFieldProps,
@@ -137,6 +144,32 @@ export interface Kit<Msg> {
    * above it; its `value` is controlled like a text field's and each edit sends `change`.
    */
   readonly list: Control<Msg, ListProps, { select: number; change: string }>
+  /**
+   * A row: leading icon, label, optional second line, detail, badge and status. Also the row of
+   * a `virtualList`. `select` is a press; a `close` handler adds a close button on hover.
+   */
+  readonly listRow: Control<Msg, ListRowProps, { select: undefined; close: undefined }>
+  readonly checkbox: Control<Msg, CheckboxProps, { change: boolean }>
+  /** One option selected by `value` (controlled); `change` sends the picked option's value. */
+  readonly segmented: Control<Msg, SegmentedProps, { change: string }>
+  /** `segmented` drawn as a tab strip; the panel below it is yours. */
+  readonly tabs: Control<Msg, SegmentedProps, { change: string }>
+  /**
+   * A select. The listbox opens and closes on the Rust side; `value` is controlled and `change`
+   * sends the chosen option's value.
+   */
+  readonly select: Control<Msg, SelectProps, { change: string }>
+  /**
+   * A modal sheet over the window; its children are the body. `open` is controlled: Escape, the
+   * close button and an outside press send `close`.
+   */
+  readonly sheet: ContainerControl<Msg, SheetProps, { close: undefined }>
+  /**
+   * Sidebar, main pane and inspector. Children are `[sidebar?, main, inspector?]`, matching the
+   * `sidebar` and `inspector` props. Panes resize and collapse on the Rust side; `resize` reports
+   * each settled change so the Model can keep it.
+   */
+  readonly splitView: ContainerControl<Msg, SplitViewProps, { resize: PaneChange }>
 }
 
 type Tags<Msg> = {
@@ -164,7 +197,26 @@ const kit: Kit<never> = {
     { change: string; submit: undefined }
   >,
   errorCard: new ControlBuilder("kit.errorCard") as Control<never, ErrorCardProps, {}>,
-  list: new ControlBuilder("kit.list") as Control<never, ListProps, { select: number; change: string }>
+  list: new ControlBuilder("kit.list") as Control<never, ListProps, { select: number; change: string }>,
+  listRow: new ControlBuilder("kit.listRow") as Control<
+    never,
+    ListRowProps,
+    { select: undefined; close: undefined }
+  >,
+  checkbox: new ControlBuilder("kit.checkbox") as Control<never, CheckboxProps, { change: boolean }>,
+  segmented: new ControlBuilder("kit.segmented") as Control<never, SegmentedProps, { change: string }>,
+  tabs: new ControlBuilder("kit.tabs") as Control<never, SegmentedProps, { change: string }>,
+  select: new ControlBuilder("kit.select") as Control<never, SelectProps, { change: string }>,
+  sheet: new ContainerControlBuilder("kit.sheet") as ContainerControl<
+    never,
+    SheetProps,
+    { close: undefined }
+  >,
+  splitView: new ContainerControlBuilder("kit.splitView") as ContainerControl<
+    never,
+    SplitViewProps,
+    { resize: PaneChange }
+  >
 }
 
 export const vocabulary: View.Vocabulary<Elements> = {

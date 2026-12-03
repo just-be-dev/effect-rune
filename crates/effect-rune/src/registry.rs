@@ -5,12 +5,13 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use rune::{El, TextEdit, Tx};
-use rune_kit::Kit;
+use rune_kit::{Kit, PaneState};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::EffectView;
 use crate::events::{Emit, EventSender};
+use crate::local::{Local, PaneChange, PaneSide};
 use crate::protocol::NodeId;
 
 /// What a registration's builder gets besides its props.
@@ -22,10 +23,90 @@ pub(crate) struct NodeCx<'a, S> {
     pub kit: &'a Kit,
     /// The node's text, for input registrations.
     pub edit: Option<&'a TextEdit>,
+    /// The node's [`Local`] state, for stateful registrations.
+    pub local: Option<&'a Local>,
     pub lens: fn(&mut S) -> &mut EffectView<S>,
 }
 
-type Build<S> = dyn Fn(&serde_json::Value, &NodeCx<'_, S>, Vec<El>) -> Result<El, String>;
+type Build<S> =
+    dyn Fn(&serde_json::Value, &NodeCx<'_, S>, Vec<El>, &mut Vec<El>) -> Result<El, String>;
+
+/// A stateful registration's handle on its node's Rust-side state: whether its popup is open
+/// and, for a split view, its panes (docs/DESIGN.md section 4.8). Rune changes that state
+/// between commits (a press opens the listbox, a drag resizes a pane), so it lives in the
+/// [`EffectView`], not in JS.
+pub struct NodeState<'a, S> {
+    local: Option<&'a Local>,
+    node: NodeId,
+    lens: fn(&mut S) -> &mut EffectView<S>,
+}
+
+impl<S: 'static> NodeState<'_, S> {
+    /// Whether the node's popup is open (a select's listbox).
+    pub fn is_open(&self) -> bool {
+        self.local.is_some_and(|l| l.open)
+    }
+
+    /// A handler that opens or closes the popup.
+    pub fn set_open(&self, open: bool) -> impl Fn(&mut S) + Clone + 'static {
+        let (lens, node) = (self.lens, self.node);
+        move |s: &mut S| lens(s).set_open(node, open)
+    }
+
+    /// A handler that flips the popup.
+    pub fn toggle(&self) -> impl Fn(&mut S) + Clone + 'static {
+        let (lens, node) = (self.lens, self.node);
+        move |s: &mut S| {
+            let v = lens(s);
+            let open = !v.is_open(node);
+            v.set_open(node, open);
+        }
+    }
+
+    /// The pane `side`'s state, when the node's props have one.
+    pub fn pane(&self, side: PaneSide) -> Option<PaneState> {
+        self.local?.pane(side).map(|p| p.state)
+    }
+
+    /// Where Rune reads and writes pane `side`'s state (`SplitView::sidebar`'s `access`).
+    pub fn pane_access(
+        &self,
+        side: PaneSide,
+    ) -> impl for<'b> Fn(&'b mut S) -> &'b mut PaneState + Clone + 'static {
+        let (lens, node) = (self.lens, self.node);
+        move |s: &mut S| lens(s).pane_mut(node, side)
+    }
+
+    /// Sends `resize` when the user changed pane `side` and the drag settled.
+    pub fn report_pane(&self, side: PaneSide, emit: &Emit<PaneChange>) {
+        let Some((width, open)) = self
+            .local
+            .and_then(|l| l.pane(side))
+            .and_then(|p| p.unreported())
+        else {
+            return;
+        };
+        emit.send_as(
+            "resize",
+            PaneChange {
+                pane: side,
+                width,
+                open,
+            },
+        );
+    }
+}
+
+/// What a stateful registration's builder gets (see [`Registration::stateful`]).
+pub struct Ctx<'a, S, E> {
+    pub emit: Emit<E>,
+    pub kit: &'a Kit,
+    pub state: NodeState<'a, S>,
+    /// The node's Effect children, already built (empty for a leaf).
+    pub children: Vec<El>,
+    /// Where an overlay (a sheet, a listbox) goes: above the whole window, not in the tree.
+    pub layer: &'a mut Vec<El>,
+}
 
 /// A text input registration's handle on its node's text (docs/DESIGN.md section 4.3).
 ///
@@ -66,6 +147,8 @@ pub struct Registration<S> {
     name: String,
     container: bool,
     input: bool,
+    stateful: bool,
+    overlay: bool,
     build: Box<Build<S>>,
     _state: PhantomData<fn(&mut S)>,
 }
@@ -85,7 +168,9 @@ impl<S: 'static> Registration<S> {
             name: name.into(),
             container: false,
             input: false,
-            build: Box::new(move |props, cx, _children| {
+            stateful: false,
+            overlay: false,
+            build: Box::new(move |props, cx, _children, _layer| {
                 let p: P = decode(props)?;
                 Ok(build(&p, emit(cx), cx.kit))
             }),
@@ -106,7 +191,9 @@ impl<S: 'static> Registration<S> {
             name: name.into(),
             container: true,
             input: false,
-            build: Box::new(move |props, cx, children| {
+            stateful: false,
+            overlay: false,
+            build: Box::new(move |props, cx, children, _layer| {
                 let p: P = decode(props)?;
                 Ok(build(&p, emit(cx), cx.kit, children))
             }),
@@ -129,7 +216,9 @@ impl<S: 'static> Registration<S> {
             name: name.into(),
             container: false,
             input: true,
-            build: Box::new(move |props, cx, _children| {
+            stateful: false,
+            overlay: false,
+            build: Box::new(move |props, cx, _children, _layer| {
                 let p: P = decode(props)?;
                 let empty = TextEdit::default();
                 let state = TextState {
@@ -146,8 +235,58 @@ impl<S: 'static> Registration<S> {
         }
     }
 
+    /// A view with Rust-side state (an open listbox, split view panes) and, when `overlay`, a
+    /// layer above the window: a popup or a sheet. `build` pushes the overlay's elements to
+    /// `ctx.layer`; `EffectView` mounts them over the whole surface, and builds the registration
+    /// a second time for them while its `open` prop or state is on, with Effect children given
+    /// to that pass only. `container` says whether the view takes Effect children.
+    pub fn stateful<P, E>(
+        name: impl Into<String>,
+        container: bool,
+        overlay: bool,
+        build: impl Fn(&P, Ctx<'_, S, E>) -> El + 'static,
+    ) -> Self
+    where
+        P: DeserializeOwned + 'static,
+        E: Serialize + 'static,
+    {
+        Registration {
+            name: name.into(),
+            container,
+            input: false,
+            stateful: true,
+            overlay,
+            build: Box::new(move |props, cx, children, layer| {
+                let p: P = decode(props)?;
+                let ctx = Ctx {
+                    emit: emit(cx),
+                    kit: cx.kit,
+                    state: NodeState {
+                        local: cx.local,
+                        node: cx.node,
+                        lens: cx.lens,
+                    },
+                    children,
+                    layer,
+                };
+                Ok(build(&p, ctx))
+            }),
+            _state: PhantomData,
+        }
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether the node keeps Rust-side state ([`NodeState`]).
+    pub fn is_stateful(&self) -> bool {
+        self.stateful
+    }
+
+    /// Whether the view draws an overlay above the window.
+    pub fn is_overlay(&self) -> bool {
+        self.overlay
     }
 
     /// Whether the view takes Effect children.
@@ -165,8 +304,9 @@ impl<S: 'static> Registration<S> {
         props: &serde_json::Value,
         cx: &NodeCx<'_, S>,
         children: Vec<El>,
+        layer: &mut Vec<El>,
     ) -> Result<El, String> {
-        (self.build)(props, cx, children)
+        (self.build)(props, cx, children, layer)
     }
 }
 
@@ -208,8 +348,7 @@ impl<S: 'static> Registry<S> {
         Self::default()
     }
 
-    /// The built-in Kit controls (`kit.button`, `kit.toggle`, `kit.slider`, `kit.textField`,
-    /// `kit.errorCard`).
+    /// The built-in Kit controls (see [`crate::kit`]).
     pub fn kit() -> Self {
         crate::kit::registrations()
             .into_iter()
