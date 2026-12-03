@@ -696,6 +696,63 @@ h.col.style({ gap: 8, pad: 16 }).children(
 `defineRuneView` can take a `Schema` for the event; a fixture test per example serializes every
 Rust event variant and decodes it with the TS schema, so the two halves of the contract are checked.
 
+### 5.1 Host streams
+
+A host function answers once. A host stream sends many values: a daemon's events, a file being
+tailed, a progress feed. Rust pushes into a `StreamSink<T>`; TS gets a typed `Stream`.
+
+```rust
+HostFunctions::new()
+    // On a thread of its own: blocking I/O is fine. `Err(e)` fails the TS Stream with `e`.
+    .add_stream_blocking("latestStories", |a: After, sink: StreamSink<Story>| {
+        while let Some(story) = next_story(&a)? {
+            if sink.send_blocking(story).is_err() { break } // the script stopped listening
+        }
+        Ok::<_, FeedError>(())
+    })
+    // Or async, on the same executor as `add`: `sink.send(v).await` waits for room.
+    .add_stream("ticks", |every: u64, sink: StreamSink<u64>| async move { /* ... */ Ok::<_, ()>(()) })
+```
+
+```ts
+const latestStories = RuneHostFn.stream("latestStories", {
+  args: Schema.Struct({ after: Schema.Number, topic: Schema.NullOr(Schema.String) }),
+  item: Story,          // each value is decoded with this
+  error: FeedError      // the producer's Err, decoded; omit for HostCallError
+})
+// Stream<Story, FeedError | HostCallError, RuneHost>
+Subscription.make("live", latestStories({ after, topic }).pipe(Stream.map(Message.Arrived)))
+```
+
+- **Sink.** `send(v).await` / `send_blocking(v)` return `Err(Closed)` once the script stopped
+  listening; `is_closed()`, `closed().await` (to `select!` a slow wait against) and
+  `on_close(f)` (runs `f` once, on close, from the closing thread: shut a socket down there to
+  end a blocked read) tell the producer to stop. Returning `Ok(())` ends the Stream; `Err(e)`
+  fails it with `e` (JSON, decoded by `error`). Bad arguments, an item that does not encode or a
+  producer panic fail it with `HostCallError`. An async producer is dropped at its next wake
+  after a close, like a cancelled call.
+- **Buffer and backpressure.** Each stream has a bounded queue between the producer thread and
+  the `effect-js` thread, sized and ruled from TS: `latestStories(args, { capacity, strategy })`
+  (default 256, `"suspend"`). `suspend`: a full queue makes `send` wait until JS takes values
+  (the socket is not read meanwhile); `dropping`: the new value is lost; `sliding`: the oldest is.
+- **Batching.** The producer wakes JS only when the queue goes from empty to not empty; a pull
+  takes everything queued as one chunk, which `Stream.fromPull` hands on as one `Chunk`. A burst
+  of 10k values costs a handful of JS wakeups, not 10k. Values arrive on the `effect-js` thread
+  and microtasks are drained after each wake, as for calls. A pull that finds values without
+  having waited yields (`Effect.yieldNow`) first, so a producer that keeps the queue full gets
+  one event-loop turn per batch and never runs the script into its `time_limit`.
+- **Cancellation.** Closing the Stream's scope (a `take` is satisfied, the fiber is interrupted,
+  a Subscription goes away, the runtime shuts down) closes the queue: waiting `send`s return
+  `Err(Closed)`, `on_close` callbacks run, an async producer is dropped. Each producer's thread
+  ends when it returns; `effect_rune_js::running_host_threads()` counts them for leak tests.
+- **Live.** No separate API: `RuneLive.drive(key, name, stream)` takes any Stream, so a host stream
+  can drive a `Live` value without commits.
+- **Measured** (arm64 Mac, debug build). Rust to the JS inbox (`crates/effect-rune-js/tests/streams.rs`):
+  100k values in about 10 ms (10M/s), one value p50 8 µs, p99 32 µs. Through `RuneHostFn.stream`
+  with Schema decoding per item (`examples/presets/tests/streams.rs`): 100k items in about
+  205 ms (480k/s), one value sent to its `runForEach` p50 30 µs, p99 0.1 to 0.6 ms. 1000
+  open/close cycles take about 0.4 s and leave no thread.
+
 ## 6. Two ways to ship
 
 The same TS app runs in both. They use the same adapter, the same `Commit`/`Event` protocol, the
@@ -769,6 +826,16 @@ of standard services, exposed to TS as Effect layers from `@just-be/effect-rune/
 | Preferences | `KeyValueStore` layer | Rune's `prefs` in the app's config dir |
 | Files | `RuneFiles` (app data dir, open/save dialogs) | `std::fs` + Rune's file dialogs |
 | Clipboard, open URL, notifications | `RuneShell` | Rune's clipboard and `Tx::open_url` inside an `AppHandle::update`; `rune-notify` |
+| Sockets | `RuneSocket.lines(address, options)` / `.json(address, schema, options)` | Host stream `effect-rune/socket.lines` (section 5.1): a Unix socket or TCP reader thread |
+
+`RuneSocket` reads a daemon's line protocol (NDJSON events) as a `Stream`, without polling or a
+long-poll call: `{ unix: "~/.app/daemon.sock" }` or `{ tcp: "127.0.0.1:7777" }`, an optional
+`send` written on connect (a subscribe request), `maxLineBytes` (1 MiB) and the stream buffer.
+Closing the Stream shuts the socket down, which ends the blocked read at once. Failures are a
+`SocketError` with a `reason` (`badAddress`, `connect`, `write`, `read`, `lineTooLong`, and
+`decode` for `.json`). We chose a socket reader over a "spawn a process, stream its lines"
+service because the case that asked for streams is a daemon socket, and a shell service would
+be a far larger surface to keep stable (arguments, environment, stdin, exit codes, killing).
 
 Each call is `__rune.call(name, args)` returning a Promise (section 2); the runner runs it off the UI
 thread and resolves it through the JS inbox. The set is small on purpose: each service is a public
@@ -1031,6 +1098,7 @@ effect-rune/
   use for them yet).
 - **`examples/feed`**: a story feed. Pages come from `fetchStories` and live polling from
   `fetchLatest`, two blocking host functions with 350 ms latency and an offline switch for tests.
+  (Later: the polling became the `latestStories` host stream, section 5.1.)
   It has a `virtualList` of 56-point rows (vote button, hide, slide-down/fade motion), a Kit list
   of topics with search, a loading dot pulsed by a `Live` value, and an error card with a retry.
   It has 7 headless tests (`examples/feed/tests/feed.rs`), a startup measurement

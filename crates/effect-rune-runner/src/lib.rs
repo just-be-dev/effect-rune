@@ -26,6 +26,7 @@
 pub mod config;
 pub mod notify;
 pub mod services;
+pub mod socket;
 
 use std::io::BufRead;
 use std::sync::{Arc, Mutex};

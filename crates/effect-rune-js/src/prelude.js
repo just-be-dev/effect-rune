@@ -1,6 +1,6 @@
 // What a browser or Node would give Effect, evaluated before the bundle (docs/DESIGN.md section 2).
 // Rust installs `__log(level, message)`, `__now()` and `__rune_host` ({ hello, commit, call,
-// cancel, live }) first.
+// cancel, live, streamOpen, streamPull, streamClose }) first.
 ;(function (g) {
   "use strict"
   var log = g.__log, now = g.__now, host = g.__rune_host
@@ -182,6 +182,32 @@
     done(ok, value)
   }
 
+  // Host streams: `openStream(name, args, buffer, wake)` starts the producer and returns its id;
+  // `pullStream(id)` takes `{ items, end }` (everything buffered, and how it ended); a pull that
+  // found nothing gets one `wake()` through `wakeStream(id)` once there is more.
+  var streams = new Map(), nextStream = 1
+  function openStream(name, args, buffer, wake) {
+    var id = nextStream++
+    streams.set(id, wake)
+    try {
+      host.streamOpen(String(name), id, args === undefined ? null : args, buffer === undefined ? null : buffer)
+    } catch (e) {
+      streams.delete(id)
+      throw e
+    }
+    return id
+  }
+  function pullStream(id) {
+    return host.streamPull(id)
+  }
+  function closeStream(id) {
+    if (streams.delete(id)) host.streamClose(id)
+  }
+  function wakeStream(id) {
+    var wake = streams.get(id)
+    if (wake !== undefined) wake()
+  }
+
   // Hot reload (docs/DESIGN.md section 6). A dev bundle's modules register their exports as they
   // evaluate (`effect-rune run --watch` adds the call). A reload evaluates the new app part
   // between `begin` and `finish`; `finish` swaps every exported component through
@@ -229,6 +255,10 @@
     call: call,
     cancelCall: cancelCall,
     settleCall: settleCall,
+    openStream: openStream,
+    pullStream: pullStream,
+    closeStream: closeStream,
+    wakeStream: wakeStream,
     setLive: host.live,
     runTimers: runTimers,
     dispatch: undefined,

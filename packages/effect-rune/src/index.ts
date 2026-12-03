@@ -12,9 +12,10 @@ import { Renderer } from "effect/ui"
 import * as Cause from "effect/Cause"
 import * as Effect from "effect/Effect"
 import * as Fiber from "effect/Fiber"
+import * as Layer from "effect/Layer"
 import type * as Scope from "effect/Scope"
 import { type Adapter, makeAdapter, type Transport } from "./adapter.ts"
-import { type LiveValue, RuneHost } from "./command.ts"
+import { type HostStream, type LiveValue, RuneHost, type StreamBatch, type StreamBuffer } from "./command.ts"
 import { console, queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello } from "./protocol/index.ts"
 import type { Elements } from "./vocabulary.ts"
@@ -31,7 +32,14 @@ export {
 export type * from "./protocol/index.ts"
 export type { Chord, ChordKey, ChordMods, Chords, PlatformChords } from "./chord.ts"
 export * as RuneCommand from "./command.ts"
-export { type LiveValue, RuneHost } from "./command.ts"
+export {
+  type HostStream,
+  type LiveValue,
+  RuneHost,
+  type StreamBatch,
+  type StreamBuffer,
+  type StreamEnd
+} from "./command.ts"
 export * as RuneHostFn from "./host.ts"
 export * as RuneLive from "./live.ts"
 export { HostCallError } from "./host.ts"
@@ -99,14 +107,16 @@ export const mount = <Props>(
     Effect.provideService(RuneHost, {
       request: r => adapter.request(r),
       setLive: native.setLive,
-      call: native.call
+      call: native.call,
+      stream: native.stream
     })
   )
 
-/** What the native runtime offers besides commits: `Live` values and host function calls. */
+/** What the native runtime offers besides commits: `Live` values, host calls and streams. */
 export interface NativeHost {
   readonly setLive: (name: string, value: LiveValue) => void
   readonly call: (name: string, args: unknown, done: (ok: boolean, value: unknown) => void) => () => void
+  readonly stream?: ((name: string, args: unknown, buffer: StreamBuffer, wake: () => void) => HostStream) | undefined
 }
 
 /** A surface with no native runtime: `Live` values go nowhere, host calls fail. */
@@ -115,8 +125,28 @@ const detached: NativeHost = {
   call: (name, _args, done) => {
     queueMicrotask(() => done(false, `no host function ${JSON.stringify(name)} outside effect-rune-js`))
     return () => {}
-  }
+  },
+  stream: name => ({
+    pull: () => ({
+      items: [],
+      end: { _tag: "Broken", message: `no host stream ${JSON.stringify(name)} outside effect-rune-js` }
+    }),
+    close: () => {}
+  })
 }
+
+/** `bridge` as a `NativeHost`. */
+const nativeHost = (bridge: NativeBridge): NativeHost => ({
+  setLive: (name, value) => bridge.setLive(name, value),
+  call: (name, args, done) => {
+    const id = bridge.call(name, args, done)
+    return () => bridge.cancelCall(id)
+  },
+  stream: (name, args, buffer, wake) => {
+    const id = bridge.openStream(name, args, buffer, wake)
+    return { pull: () => bridge.pullStream(id), close: () => bridge.closeStream(id) }
+  }
+})
 
 /** The globals `effect-rune-js`'s prelude installs. */
 export interface NativeBridge {
@@ -126,6 +156,10 @@ export interface NativeBridge {
   /** Starts a host function call; returns its id. */
   call(name: string, args: unknown, done: (ok: boolean, value: unknown) => void): number
   cancelCall(id: number): void
+  /** Starts a host stream; returns its id. `wake` runs once there is more after an empty pull. */
+  openStream(name: string, args: unknown, buffer: StreamBuffer, wake: () => void): number
+  pullStream(id: number): StreamBatch
+  closeStream(id: number): void
   setLive(name: string, value: LiveValue): void
   dispatch: ((event: Event) => void) | undefined
   close: (() => Promise<void>) | undefined
@@ -149,6 +183,17 @@ declare global {
 
 export const RuneApp = {
   /**
+   * `RuneHost` from the native runtime without a mounted app: host calls, host streams and
+   * `Live` values for a fiber of your own (a background job, a headless test). Ref Commands'
+   * requests go nowhere: there is no surface.
+   */
+  layer: Layer.suspend(() => {
+    const bridge = globalThis.__rune
+    const native = bridge?.native === true ? nativeHost(bridge) : detached
+    return Layer.succeed(RuneHost, { request: () => {}, ...native })
+  }),
+
+  /**
    * Runs `root` in the native surface until the window closes. Rust calls `__rune.close()` on
    * shutdown, which interrupts the app and waits for its finalizers. Returns that same close.
    */
@@ -159,13 +204,7 @@ export const RuneApp = {
     }
     // A hot reload evaluates the entry again: the app is mounted already.
     if (bridge.hot?.reloading() === true && bridge.close !== undefined) return bridge.close
-    const native: NativeHost = {
-      setLive: (name, value) => bridge.setLive(name, value),
-      call: (name, args, done) => {
-        const id = bridge.call(name, args, done)
-        return () => bridge.cancelCall(id)
-      }
-    }
+    const native = nativeHost(bridge)
     return RuneApp.runWith(
       { hello: h => bridge.hello(h), commit: c => bridge.commit(c) },
       root,

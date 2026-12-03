@@ -12,9 +12,12 @@ effect-rune-js.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 effect-rune-js = { workspace = true, features = ["testing"] }
+# `RuneSocket`'s host stream, for tests/streams.rs.
+effect-rune-runner.workspace = true
 
 [build-dependencies]
 effect-rune-build.workspace = true
