@@ -29,6 +29,7 @@ export {
   type Transport
 } from "./adapter.ts"
 export type * from "./protocol/index.ts"
+export type { Chord, ChordKey, ChordMods, Chords, PlatformChords } from "./chord.ts"
 export * as RuneCommand from "./command.ts"
 export { type LiveValue, RuneHost } from "./command.ts"
 export * as RuneHostFn from "./host.ts"
@@ -46,6 +47,9 @@ export {
   type Kit,
   Layout,
   Leaf,
+  Menu,
+  MenuItem,
+  Shortcut,
   type RuneContainer,
   type RuneView,
   type RuneViewOptions,

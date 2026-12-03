@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use effect_rune::MenuEntry;
 use effect_rune_js::testing::Harness;
-use effect_rune_runner::{Config, Runner, RunnerState, view};
+use effect_rune_runner::{Config, Runner, RunnerState, on_key, view};
 use rune::Key;
 
 fn repo() -> PathBuf {
@@ -53,14 +54,39 @@ fn runner(dir: &Path, app: PathBuf) -> Runner {
 }
 
 fn start(r: &Runner) -> Harness<RunnerState> {
-    Harness::start_with(
+    let mut h = Harness::start_with(
         r.script(),
         r.options(),
         r.state(),
         view,
         |s| &mut s.fx,
         (520.0, 640.0),
-    )
+    );
+    // The window's key handler, as `Runner::run` installs it.
+    h.rt.on_key = Some(on_key);
+    h
+}
+
+/// The menu item keyed `id`: (label, enabled, checked).
+fn menu_item(h: &Harness<RunnerState>, id: &str) -> Option<(String, bool, bool)> {
+    fn find(entries: &[MenuEntry], id: &str) -> Option<(String, bool, bool)> {
+        entries.iter().find_map(|e| match e {
+            MenuEntry::Item {
+                id: i,
+                label,
+                enabled,
+                checked,
+                ..
+            } if i == id => Some((label.clone(), *enabled, *checked)),
+            MenuEntry::Submenu { entries, .. } => find(entries, id),
+            _ => None,
+        })
+    }
+    h.rt.state
+        .fx
+        .menus()
+        .iter()
+        .find_map(|m| find(&m.entries, id))
 }
 
 #[test]
@@ -108,6 +134,72 @@ fn todos_add_toggle_remove_and_persist() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Menus and shortcuts (docs/DESIGN.md section 4.8) through the runner: key equivalents fire
+/// their items, the Model drives enabled and checked states, and a focused field keeps its keys.
+#[test]
+fn menus_and_shortcuts_drive_the_app() {
+    let dir = temp("keys");
+    let app = bundle(&dir);
+    let r = runner(&dir, app);
+    let mut h = start(&r);
+    h.until("loaded", |h| h.has_text("Nothing to do yet."));
+    h.until("the menus", |h| {
+        menu_item(h, "menu-new").is_some_and(|i| i.1)
+    });
+    let titles: Vec<_> =
+        h.rt.state
+            .fx
+            .menus()
+            .iter()
+            .map(|m| m.title.clone())
+            .collect();
+    assert_eq!(titles, ["Todos", "Edit"]);
+    assert_eq!(
+        menu_item(&h, "menu-clear"),
+        Some(("Clear Done".into(), false, false))
+    );
+    assert_eq!(menu_item(&h, "menu-filter-all").map(|i| i.2), Some(true));
+
+    // ⌘N focuses the draft; typing goes into it, Escape (scoped to the row) clears it.
+    assert!(!h.focus_within("draft"));
+    h.chord("mod+n");
+    h.until("the draft focused", |h| h.focus_within("draft"));
+    h.type_text("Buy milk");
+    h.until("typed", |h| h.field("draft").as_deref() == Some("Buy milk"));
+    h.chord("escape");
+    h.until("Escape cleared the draft", |h| {
+        h.field("draft").as_deref() == Some("")
+    });
+    h.type_text("Buy milk");
+    h.key(Key::Enter);
+    h.until("added", |h| h.has_text("Buy milk"));
+
+    // ⌘2 (still in the field) switches the filter; the menu's check follows the Model.
+    assert!(h.focus_within("draft"));
+    h.chord("mod+2");
+    h.until("active checked", |h| {
+        menu_item(h, "menu-filter-active").is_some_and(|i| i.2)
+    });
+    assert_eq!(menu_item(&h, "menu-filter-all").map(|i| i.2), Some(false));
+
+    // ⇧⌘⌫ is disabled until something is done, then clears it.
+    h.chord("mod+shift+backspace");
+    h.pump();
+    assert!(h.has_text("Buy milk"));
+    h.chord("mod+1");
+    h.until("all checked", |h| {
+        menu_item(h, "menu-filter-all").is_some_and(|i| i.2)
+    });
+    h.press("done-1");
+    h.until("clear enabled", |h| {
+        menu_item(h, "menu-clear").is_some_and(|i| i.1)
+    });
+    h.chord("mod+shift+backspace");
+    h.until("cleared", |h| !h.has_text("Buy milk"));
+    h.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `run --watch`'s loop without the window: the two-part dev bundle, an edit to the view, the
 /// app part rebuilt and swapped in, the Model (the todos, the draft) kept.
 #[test]
@@ -150,7 +242,8 @@ fn a_view_edit_hot_swaps_and_keeps_the_model() {
 
     std::fs::write(
         src.join("app.ts"),
-        app.replace(r#"children("Todos")"#, r#"children("Tasks")"#),
+        app.replace(r#"children("Todos")"#, r#"children("Tasks")"#)
+            .replace(r#"label("New Todo")"#, r#"label("New Task")"#),
     )
     .unwrap();
     cli(
@@ -160,6 +253,12 @@ fn a_view_edit_hot_swaps_and_keeps_the_model() {
     let swapped = h.reload(r.app_part().expect("a two-part bundle"));
     assert_eq!(swapped, Ok(true), "logs: {:?}", h.logs());
     h.until("the new view", |h| h.has_text("Tasks"));
+    // The menus are the new code's.
+    assert_eq!(
+        menu_item(&h, "menu-new").map(|i| i.0).as_deref(),
+        Some("New Task")
+    );
+    assert_eq!(h.rt.state.fx.menus().len(), 2, "replaced, not added");
     assert!(h.has_text("Keep me"), "the todos stayed: {:?}", h.texts());
     assert_eq!(
         h.field("draft").as_deref(),

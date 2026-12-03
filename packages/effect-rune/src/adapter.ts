@@ -14,7 +14,7 @@ import { queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello, Kind, LiveBinding, Motion, NodeRecord, Request, Style } from "./protocol/index.ts"
 
 /** The current protocol version. Must match `effect_rune::PROTOCOL_VERSION`. */
-export const PROTOCOL_VERSION = 3
+export const PROTOCOL_VERSION = 4
 
 /** This package's version, sent in the `Hello`. */
 export const ADAPTER_VERSION = "0.0.0"
@@ -32,11 +32,17 @@ const layoutKinds: Readonly<Record<string, Kind>> = {
   box: { _tag: "Box" },
   text: { _tag: "Text" },
   spacer: { _tag: "Spacer" },
-  virtualList: { _tag: "VirtualList" }
+  virtualList: { _tag: "VirtualList" },
+  shortcut: { _tag: "Shortcut" },
+  menu: { _tag: "Menu" },
+  menuItem: { _tag: "MenuItem" },
+  menuSeparator: { _tag: "MenuSeparator" }
 }
 
 /** Kinds whose record carries `props`. */
-const takesProps = (kind: Kind) => kind._tag === "Registered" || kind._tag === "VirtualList"
+const takesProps = (kind: Kind) =>
+  kind._tag === "Registered" || kind._tag === "VirtualList" || kind._tag === "Shortcut" ||
+  kind._tag === "Menu" || kind._tag === "MenuItem"
 
 /**
  * The `Motion` a flush's `$.viewTransition(types)` asks for (section 4.7): `"instant"` lands it
@@ -57,7 +63,7 @@ export const motionOf = (types: ReadonlyArray<string>): Motion => {
 }
 
 /** Tags that take children. Registered views decide for themselves on the Rust side. */
-const leafTags: ReadonlySet<string> = new Set(["spacer"])
+const leafTags: ReadonlySet<string> = new Set(["spacer", "shortcut", "menuItem", "menuSeparator"])
 
 /** The host's node: one record's worth of state plus tree links. */
 export class RuneNode {

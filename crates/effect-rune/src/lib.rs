@@ -9,6 +9,7 @@
 //! This crate does not depend on QuickJS: anything that produces [`Outbound`] messages and
 //! consumes [`Event`]s can drive an `EffectView`, which keeps it testable with a fake transport.
 
+pub mod commands;
 mod events;
 pub mod kit;
 mod live;
@@ -26,7 +27,7 @@ pub use protocol::{
 };
 pub use registry::{Registration, Registry, TextState};
 pub use style::{apply_style, resolve_color};
-pub use view::{EffectView, Status, error_card};
+pub use view::{EffectView, MenuEntry, MenuSpec, Status, error_card};
 
 /// What the JS side sends the UI thread.
 #[derive(Clone, Debug, PartialEq)]

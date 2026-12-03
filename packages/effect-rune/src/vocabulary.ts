@@ -11,6 +11,7 @@
  */
 import { Component, View } from "effect/ui"
 import type { RuneNode } from "./adapter.ts"
+import type { Chords, PlatformChords } from "./chord.ts"
 import * as Schema from "effect/Schema"
 import type {
   ButtonProps,
@@ -18,6 +19,8 @@ import type {
   ListProps,
   LiveBinding,
   LiveProp,
+  MenuRole,
+  ShortcutScope,
   SliderProps,
   SpringSpec,
   Style,
@@ -139,6 +142,95 @@ export interface Kit<Msg> {
   readonly list: Control<Msg, ListProps, { select: number; change: string }>
 }
 
+/**
+ * `h.shortcut` (section 4.8): a keyboard shortcut, live while it is mounted. Draws nothing.
+ * `fire` is sent when its keys are pressed in the window, unless the focused text field takes
+ * them (what it types, and its own editing chords such as ⌘A).
+ *
+ * ```ts
+ * h.shortcut.keys("mod+f").on("fire", Message.Find())
+ * ```
+ */
+export class Shortcut<Msg> extends View.ElementBuilder<Msg, never, { fire: undefined }, RuneNode> {
+  /** The chord(s) that fire it, with other chords on some platforms. */
+  keys(keys: Chords, platforms?: PlatformChords): this {
+    const b = this.prop("keys", keys)
+    return platforms === undefined ? b : b.prop("platforms", platforms)
+  }
+  /**
+   * `"window"` (the default): anywhere in the window. `"focusWithin"`: only while focus is inside
+   * the shortcut's parent element, which then wins over a window shortcut with the same keys.
+   */
+  scope(scope: ShortcutScope): this {
+    return this.prop("scope", scope)
+  }
+  disabled(disabled = true): this {
+    return this.prop("disabled", disabled)
+  }
+  /** Fires again while the key auto-repeats. */
+  repeat(repeat = true): this {
+    return this.prop("repeat", repeat)
+  }
+  override key(key: string): this {
+    return super.key(key).prop("key", key)
+  }
+}
+
+/**
+ * `h.menu` (section 4.8): a menu in the app's menu bar titled `title`, or a submenu when inside
+ * another menu. Its children are `h.menuItem`s, `h.menuSeparator`s and submenus. Draws nothing.
+ */
+export class Menu<Msg> extends View.ContainerBuilder<Msg, never, {}, RuneNode> {
+  title(title: string): this {
+    return this.prop("title", title)
+  }
+  /** Puts the items in the application menu (macOS: the one named after the app). */
+  app(app = true): this {
+    return this.prop("app", app)
+  }
+  /** Disables every item in it. */
+  disabled(disabled = true): this {
+    return this.prop("disabled", disabled)
+  }
+  override key(key: string): this {
+    return super.key(key).prop("key", key)
+  }
+}
+
+/**
+ * `h.menuItem` (section 4.8): `select` is sent when it is picked or its keys are pressed (keys
+ * behave as an `h.shortcut`'s). A `role` makes it a standard item: label and keys come from the
+ * platform, and the action runs (undo and the clipboard on the focused field, minimize, quit, …).
+ * On macOS, standard items the system menus already have are not repeated.
+ *
+ * ```ts
+ * h.menuItem.label("Run").keys("mod+r").disabled(!model.canRun).on("select", Message.Run())
+ * ```
+ */
+export class MenuItem<Msg> extends View.ElementBuilder<Msg, never, { select: undefined }, RuneNode> {
+  label(label: string): this {
+    return this.prop("label", label)
+  }
+  /** The key equivalent: shown in the menu, and pressed anywhere in the window. */
+  keys(keys: Chords, platforms?: PlatformChords): this {
+    const b = this.prop("keys", keys)
+    return platforms === undefined ? b : b.prop("platforms", platforms)
+  }
+  role(role: MenuRole): this {
+    return this.prop("role", role)
+  }
+  disabled(disabled = true): this {
+    return this.prop("disabled", disabled)
+  }
+  /** Shows a check mark. */
+  checked(checked = true): this {
+    return this.prop("checked", checked)
+  }
+  override key(key: string): this {
+    return super.key(key).prop("key", key)
+  }
+}
+
 type Tags<Msg> = {
   readonly row: View.Shorthand<Layout<Msg>>
   readonly col: View.Shorthand<Layout<Msg>>
@@ -147,6 +239,10 @@ type Tags<Msg> = {
   readonly spacer: Leaf<Msg>
   readonly virtualList: View.Shorthand<VirtualList<Msg>>
   readonly kit: Kit<Msg>
+  readonly shortcut: Shortcut<Msg>
+  readonly menu: View.Shorthand<Menu<Msg>>
+  readonly menuItem: MenuItem<Msg>
+  readonly menuSeparator: View.ElementBuilder<Msg, never, {}, RuneNode>
 }
 
 export interface Elements extends View.Elements {
@@ -178,7 +274,11 @@ export const vocabulary: View.Vocabulary<Elements> = {
     virtualList: View.shorthand(new VirtualList("virtualList")),
     // SAFETY: not a builder but a group of them. effect/ui only copies `tags` onto the helper's
     // prototype (View.ts `Object.assign(Made.prototype, elements.tags)`), so `h.kit.button` works.
-    kit: kit as unknown as View.ElementBuilder<any, any, any, any>
+    kit: kit as unknown as View.ElementBuilder<any, any, any, any>,
+    shortcut: new Shortcut("shortcut"),
+    menu: View.shorthand(new Menu("menu")),
+    menuItem: new MenuItem("menuItem"),
+    menuSeparator: new View.ElementBuilder("menuSeparator")
   },
   textParents: ["text"]
 }

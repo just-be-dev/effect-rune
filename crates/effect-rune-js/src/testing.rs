@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use effect_rune::{EffectView, Outbound, Status};
-use rune::{Cx, El, ElementInfo, Env, Key, KeyEvent, Runtime};
+use rune::{Chord, ChordKey, ChordMod, Cx, El, ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::{EffectRuntime, Level, Options, Script};
 
@@ -263,6 +263,14 @@ impl<S: 'static> Harness<S> {
         self.rt.frame(0.016);
     }
 
+    /// Presses the chord `spec` ("mod+shift+f", "f5", "escape") as this platform's keyboard
+    /// reports it: `mod` is ⌘ on macOS and Ctrl elsewhere.
+    pub fn chord(&mut self, spec: &str) {
+        let ev = chord_event(spec);
+        self.rt.key(ev);
+        self.rt.frame(0.016);
+    }
+
     /// The text a text input node holds, by the node's key.
     pub fn field(&mut self, key: &str) -> Option<String> {
         let view = (self.lens)(&mut self.rt.state);
@@ -310,5 +318,70 @@ impl<S: 'static> Drop for Harness<S> {
         if let Some(js) = self.js.take() {
             js.shutdown();
         }
+    }
+}
+
+/// The `KeyEvent` this platform's keyboard sends for the chord `spec`: a character with ⌘/Ctrl,
+/// ⌥ or Super held arrives as `Key::Command`, a shifted one as its uppercase `Key::Text`.
+pub fn chord_event(spec: &str) -> KeyEvent {
+    let chord = Chord::parse(spec).unwrap_or_else(|e| panic!("chord {spec:?}: {e}"));
+    let mac = cfg!(target_os = "macos");
+    let (primary, ctrl, super_) = (
+        chord.has(ChordMod::Primary),
+        chord.has(ChordMod::Ctrl),
+        chord.has(ChordMod::Super),
+    );
+    let mods = Mods {
+        shift: chord.has(ChordMod::Shift),
+        alt: chord.has(ChordMod::Alt),
+        cmd: primary || if mac { super_ } else { ctrl },
+        ctrl: ctrl || (!mac && primary),
+        logo: super_ || (mac && primary),
+    };
+    let key = match chord.key() {
+        ChordKey::Char(c) if mods.cmd || mods.ctrl || mods.alt || mods.logo => Key::Command(c),
+        ChordKey::Char(c) if mods.shift => Key::Text(c.to_uppercase().collect()),
+        ChordKey::Char(c) => Key::Text(c.to_string()),
+        ChordKey::Enter => Key::Enter,
+        ChordKey::Tab => Key::Tab,
+        ChordKey::Escape => Key::Escape,
+        ChordKey::Backspace => Key::Backspace,
+        ChordKey::Delete => Key::Delete,
+        ChordKey::Insert => Key::Insert,
+        ChordKey::Home => Key::Home,
+        ChordKey::End => Key::End,
+        ChordKey::PageUp => Key::PageUp,
+        ChordKey::PageDown => Key::PageDown,
+        ChordKey::Left => Key::Left,
+        ChordKey::Right => Key::Right,
+        ChordKey::Up => Key::Up,
+        ChordKey::Down => Key::Down,
+        ChordKey::Function(n) => Key::Function(n),
+        other => panic!("chord {spec:?}: no test key for {other:?}"),
+    };
+    KeyEvent { key, mods }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::Keybind;
+
+    use super::chord_event;
+
+    #[test]
+    fn chord_events_match_their_chords() {
+        for spec in [
+            "mod+f",
+            "mod+shift+f",
+            "mod+alt+m",
+            "mod+r",
+            "f5",
+            "escape",
+            "shift+tab",
+            "ctrl+tab",
+        ] {
+            assert!(Keybind::new(spec).matches(&chord_event(spec)), "{spec}");
+        }
+        assert!(!Keybind::new("mod+f").matches(&chord_event("mod+shift+f")));
     }
 }

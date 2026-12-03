@@ -7,9 +7,15 @@ use std::hash::{BuildHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Cx, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, memo, row, spacer, text};
+use rune::{
+    Cx, El, GrowthSpec, KeyEvent, Keybind, MenuItem, ScrollSpec, Shortcut, TextEdit, Tx, col, memo,
+    row, spacer, text,
+};
 use rune_kit::Kit;
 
+use crate::commands::{
+    Binding, MenuItemProps, MenuProps, MenuRole, ShortcutProps, ShortcutScope, keybind,
+};
 use crate::events::EventSender;
 use crate::live::Lives;
 use crate::motion::{apply_motion, spring};
@@ -46,6 +52,38 @@ struct Node {
     on: Arc<[String]>,
 }
 
+/// A menu in the menu bar, as the tree declares it (section 4.8).
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct MenuSpec {
+    pub title: String,
+    /// The application menu rather than a menu of its own.
+    pub app: bool,
+    pub entries: Vec<MenuEntry>,
+}
+
+/// One entry of a [`MenuSpec`].
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub enum MenuEntry {
+    Item {
+        /// The item's id: the node's Rune key (its JS key, or `fx{surface}:{id}`).
+        id: String,
+        node: NodeId,
+        label: String,
+        keys: Option<Keybind>,
+        enabled: bool,
+        checked: bool,
+        role: Option<MenuRole>,
+    },
+    Separator,
+    Submenu {
+        title: String,
+        enabled: bool,
+        entries: Vec<MenuEntry>,
+    },
+}
+
+type MenuBarSink<S> = Rc<dyn Fn(Vec<MenuItem<S>>)>;
+
 /// One surface's Effect UI, held in the app's state. See docs/DESIGN.md section 4.1.
 pub struct EffectView<S> {
     nodes: HashMap<NodeId, Node>,
@@ -67,6 +105,14 @@ pub struct EffectView<S> {
     /// Bumped on every apply; node versions are stamps of it.
     stamp: u64,
     last_seq: u64,
+    /// Nodes of command kinds (shortcuts and menus), which draw nothing.
+    commands: HashSet<NodeId>,
+    /// Mounted shortcuts and menu items with keys: scoped ones first, then tree order.
+    bindings: Vec<Binding>,
+    /// Menu items that can be picked now (enabled, under enabled menus).
+    pickable: HashSet<NodeId>,
+    menus: Vec<MenuSpec>,
+    menu_bar: Option<MenuBarSink<S>>,
 }
 
 impl<S: 'static> EffectView<S> {
@@ -90,6 +136,11 @@ impl<S: 'static> EffectView<S> {
             status: Status::Waiting,
             stamp: 0,
             last_seq: 0,
+            commands: HashSet::new(),
+            bindings: Vec::new(),
+            pickable: HashSet::new(),
+            menus: Vec::new(),
+            menu_bar: None,
         }
     }
 
@@ -135,6 +186,8 @@ impl<S: 'static> EffectView<S> {
         self.status = Status::Waiting;
         self.stamp += 1;
         self.last_seq = 0;
+        self.commands.clear();
+        self.refresh_commands();
     }
 
     pub fn status(&self) -> &Status {
@@ -272,7 +325,9 @@ impl<S: 'static> EffectView<S> {
         self.stamp += 1;
         let stamp = self.stamp;
 
+        let mut commands_changed = false;
         for id in &c.drop {
+            commands_changed |= self.commands.remove(id);
             self.nodes.remove(id);
             self.parents.remove(id);
             self.inputs.remove(id);
@@ -288,6 +343,13 @@ impl<S: 'static> EffectView<S> {
             };
             let on: Arc<[String]> = rec.on.clone().into();
             changed.push(rec.id);
+            if rec.kind.is_command() {
+                self.commands.insert(rec.id);
+                commands_changed = true;
+            } else {
+                commands_changed |= self.commands.remove(&rec.id)
+                    || rec.children.iter().any(|c| self.commands.contains(c));
+            }
             if let Kind::Registered { name } = &rec.kind
                 && self.registry.get(name).is_some_and(|r| r.is_input())
             {
@@ -326,6 +388,10 @@ impl<S: 'static> EffectView<S> {
         if self.inputs.len() > self.nodes.len() {
             let nodes = &self.nodes;
             self.inputs.retain(|id, _| nodes.contains_key(id));
+        }
+
+        if commands_changed {
+            self.refresh_commands();
         }
 
         for r in &c.requests {
@@ -460,12 +526,28 @@ impl<S: 'static> EffectView<S> {
     }
 
     fn children(&self, n: &Node, b: &Build<'_>) -> Vec<El> {
-        n.rec.children.iter().map(|&c| self.build(c, b)).collect()
+        n.rec
+            .children
+            .iter()
+            .filter(|c| !self.commands.contains(c))
+            .map(|&c| self.build(c, b))
+            .collect()
     }
 
     fn build_node(&self, n: &Node, b: &Build<'_>) -> El {
         let r = &n.rec;
-        let el = self.build_kind(n, b);
+        let mut el = self.build_kind(n, b);
+        // A parent of shortcuts hears keys first while focus is inside it, for the ones scoped
+        // to it (`focusWithin`): before the focused field.
+        let has_shortcut = r.children.iter().any(|c| {
+            self.nodes
+                .get(c)
+                .is_some_and(|c| c.rec.kind == Kind::Shortcut)
+        });
+        if has_shortcut {
+            let (lens, id) = (self.lens, r.id);
+            el = el.on_key_preview(move |s: &mut S, ev, tx| lens(s).on_key_within(id, ev, tx));
+        }
         let el = apply_motion(el, &r.style);
         self.lives.bind(el, &r.live)
     }
@@ -494,6 +576,8 @@ impl<S: 'static> EffectView<S> {
                 apply_style(apply_text(text(content), &r.style, kit), &r.style, kit)
             }
             Kind::Registered { name } => self.build_registered(n, name, b),
+            // Commands draw nothing; `children` skips them, but a virtual row may not.
+            Kind::Shortcut | Kind::Menu | Kind::MenuItem | Kind::MenuSeparator => rune::el(),
         }
     }
 
@@ -602,6 +686,316 @@ impl<S: 'static> EffectView<S> {
         if let (true, Some(events)) = (listens, &self.events) {
             events.send(id, name, payload);
             tx.hold_frame(HOLD_FRAME);
+        }
+    }
+}
+
+/// Commands: shortcuts and the menu bar (section 4.8).
+impl<S: 'static> EffectView<S> {
+    /// Installs the menu bar: `set` gets the native items whenever the declared menus change
+    /// (and an empty list when the tree goes away). The runner passes `AppHandle::set_menu`.
+    pub fn with_menu_bar(mut self, set: impl Fn(Vec<MenuItem<S>>) + 'static) -> Self {
+        self.set_menu_bar(set);
+        self
+    }
+
+    /// [`with_menu_bar`](Self::with_menu_bar) on a view already built; installs the current
+    /// menus at once if there are any.
+    pub fn set_menu_bar(&mut self, set: impl Fn(Vec<MenuItem<S>>) + 'static) {
+        let set: MenuBarSink<S> = Rc::new(set);
+        if !self.menus.is_empty() {
+            set(self.menu_items());
+        }
+        self.menu_bar = Some(set);
+    }
+
+    /// The menus the tree declares, in tree order.
+    pub fn menus(&self) -> &[MenuSpec] {
+        &self.menus
+    }
+
+    /// The window's key handler: the first mounted window shortcut or menu item whose keys `ev`
+    /// is fires (`fire`, or `select`), and the key is taken. Editing roles are left to the
+    /// focused field. Call it from `AppSpec::on_key`; Rune calls it after the focused element.
+    pub fn on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        self.key_for(None, ev, tx)
+    }
+
+    /// The key preview of node `parent`, focus being inside it: its `focusWithin` shortcuts.
+    fn on_key_within(&mut self, parent: NodeId, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        self.key_for(Some(parent), ev, tx)
+    }
+
+    fn key_for(&mut self, scope: Option<NodeId>, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let hit = self.bindings.iter().find(|b| {
+            b.scope == scope
+                && (b.repeat || !tx.key_repeat())
+                && !b.role.is_some_and(MenuRole::edits)
+                && b.keys.matches_tx(ev, tx)
+        });
+        let Some(hit) = hit else { return false };
+        let (node, event) = (hit.node, hit.event);
+        if event == "select" {
+            self.pick_node(node, tx)
+        } else {
+            self.fire(node, event, tx)
+        }
+    }
+
+    /// Picks the menu item whose id (its Rune key) is `id`, as a click on it would: for
+    /// headless tests and app-drawn menus. False when there is no such enabled item.
+    pub fn pick_menu_item(&mut self, id: &str, tx: &mut Tx) -> bool {
+        let node = self
+            .nodes
+            .iter()
+            .find(|(_, n)| &*n.key == id && n.rec.kind == Kind::MenuItem)
+            .map(|(id, _)| *id);
+        node.is_some_and(|node| self.pick_node(node, tx))
+    }
+
+    fn pick_node(&mut self, node: NodeId, tx: &mut Tx) -> bool {
+        if !self.pickable.contains(&node) {
+            return false;
+        }
+        let role = self
+            .nodes
+            .get(&node)
+            .and_then(|n| serde_json::from_value::<MenuItemProps>(n.rec.props.clone()).ok())
+            .and_then(|p| p.role);
+        if let Some(role) = role {
+            role.run(tx);
+        }
+        self.fire(node, "select", tx) || role.is_some()
+    }
+
+    fn fire(&mut self, node: NodeId, event: &str, tx: &mut Tx) -> bool {
+        let listens = self
+            .nodes
+            .get(&node)
+            .is_some_and(|n| n.on.iter().any(|e| e == event));
+        if listens {
+            self.send(node, event, serde_json::Value::Null, tx);
+        }
+        listens
+    }
+
+    /// Rebuilds the bindings and menus from the tree, and the menu bar when they changed.
+    fn refresh_commands(&mut self) {
+        let mut out = Commands::default();
+        if !self.commands.is_empty() {
+            self.collect(ROOT, ROOT, &mut out);
+        }
+        self.bindings = out.bindings;
+        self.pickable = out.pickable;
+        if self.menus != out.menus {
+            self.menus = out.menus;
+            if let Some(set) = self.menu_bar.clone() {
+                set(self.menu_items());
+            }
+        }
+    }
+
+    fn props<T: serde::de::DeserializeOwned + Default>(n: &Node) -> T {
+        if n.rec.props.is_null() {
+            return T::default();
+        }
+        serde_json::from_value(n.rec.props.clone()).unwrap_or_else(|e| {
+            eprintln!(
+                "effect-rune: props for {:?} (node {}): {e}",
+                n.rec.kind, n.rec.id
+            );
+            T::default()
+        })
+    }
+
+    fn collect(&self, id: NodeId, parent: NodeId, out: &mut Commands) {
+        let Some(n) = self.nodes.get(&id) else { return };
+        match n.rec.kind {
+            Kind::Shortcut => {
+                let p: ShortcutProps = Self::props(n);
+                if p.disabled == Some(true) {
+                    return;
+                }
+                match keybind(&p.keys, p.platforms.as_ref()) {
+                    Ok(keys) => out.bindings.push(Binding {
+                        node: id,
+                        keys,
+                        scope: match p.scope.unwrap_or_default() {
+                            ShortcutScope::Window => None,
+                            ShortcutScope::FocusWithin => Some(parent),
+                        },
+                        repeat: p.repeat == Some(true),
+                        event: "fire",
+                        role: None,
+                    }),
+                    Err(e) => eprintln!("effect-rune: shortcut (node {id}): {e}"),
+                }
+            }
+            Kind::Menu => {
+                let p: MenuProps = Self::props(n);
+                let entries = self.menu_entries(n, p.disabled != Some(true), out);
+                out.menus.push(MenuSpec {
+                    title: p.title,
+                    app: p.app == Some(true),
+                    entries,
+                });
+            }
+            // An item outside any menu still answers its keys.
+            Kind::MenuItem => {
+                self.menu_entry(n, true, out);
+            }
+            _ => {
+                for &c in &n.rec.children {
+                    self.collect(c, id, out);
+                }
+            }
+        }
+    }
+
+    fn menu_entries(&self, menu: &Node, enabled: bool, out: &mut Commands) -> Vec<MenuEntry> {
+        menu.rec
+            .children
+            .iter()
+            .filter_map(|c| self.nodes.get(c))
+            .filter_map(|n| self.menu_entry(n, enabled, out))
+            .collect()
+    }
+
+    fn menu_entry(&self, n: &Node, enabled: bool, out: &mut Commands) -> Option<MenuEntry> {
+        match n.rec.kind {
+            Kind::MenuSeparator => Some(MenuEntry::Separator),
+            Kind::Menu => {
+                let p: MenuProps = Self::props(n);
+                let enabled = enabled && p.disabled != Some(true);
+                Some(MenuEntry::Submenu {
+                    entries: self.menu_entries(n, enabled, out),
+                    title: p.title,
+                    enabled,
+                })
+            }
+            Kind::MenuItem => {
+                let p: MenuItemProps = Self::props(n);
+                let enabled = enabled && p.disabled != Some(true);
+                let keys = match (&p.keys, p.role) {
+                    (Some(k), _) => keybind(k, p.platforms.as_ref())
+                        .map_err(|e| eprintln!("effect-rune: menu item (node {}): {e}", n.rec.id))
+                        .ok(),
+                    (None, Some(role)) => Some(role.keybind()),
+                    (None, None) => None,
+                };
+                let id = n.rec.id;
+                if enabled {
+                    out.pickable.insert(id);
+                    if let Some(keys) = keys.clone().filter(|k| !k.chords().is_empty()) {
+                        out.bindings.push(Binding {
+                            node: id,
+                            keys,
+                            scope: None,
+                            repeat: false,
+                            event: "select",
+                            role: p.role,
+                        });
+                    }
+                }
+                Some(MenuEntry::Item {
+                    id: n.key.to_string(),
+                    node: id,
+                    label: p.label(),
+                    keys,
+                    enabled,
+                    checked: p.checked == Some(true),
+                    role: p.role,
+                })
+            }
+            // Anything else inside a menu is not a menu entry.
+            _ => None,
+        }
+    }
+
+    /// The menus as Rune items for `AppHandle::set_menu`. On macOS the roles AppKit's standard
+    /// menus already have (Edit, Window, Quit) are left to them.
+    pub fn menu_items(&self) -> Vec<MenuItem<S>> {
+        let mac = cfg!(target_os = "macos");
+        let lens = self.lens;
+        let mut items = Vec::new();
+        for m in &self.menus {
+            if !m.app && m.title.trim().is_empty() {
+                continue;
+            }
+            for e in &m.entries {
+                let Some(item) = native_entry(e, mac, lens) else {
+                    continue;
+                };
+                items.push(if m.app {
+                    item
+                } else {
+                    item.menu(m.title.clone())
+                });
+            }
+        }
+        items
+    }
+}
+
+#[derive(Default)]
+struct Commands {
+    bindings: Vec<Binding>,
+    pickable: HashSet<NodeId>,
+    menus: Vec<MenuSpec>,
+}
+
+fn native_entry<S: 'static>(
+    e: &MenuEntry,
+    mac: bool,
+    lens: fn(&mut S) -> &mut EffectView<S>,
+) -> Option<MenuItem<S>> {
+    match e {
+        MenuEntry::Separator => Some(MenuItem::separator()),
+        MenuEntry::Submenu {
+            title,
+            enabled,
+            entries,
+        } => {
+            let children: Vec<_> = entries
+                .iter()
+                .filter_map(|e| native_entry(e, mac, lens))
+                .collect();
+            (!children.is_empty() && !title.trim().is_empty())
+                .then(|| MenuItem::submenu(title.clone(), children).enabled(*enabled))
+        }
+        MenuEntry::Item {
+            node,
+            label,
+            keys,
+            enabled,
+            checked,
+            role,
+            ..
+        } => {
+            if (mac && role.is_some_and(MenuRole::native_on_mac)) || label.trim().is_empty() {
+                return None;
+            }
+            let node = *node;
+            let mut item = MenuItem::with_action(label.clone(), move |s: &mut S, tx: &mut Tx| {
+                lens(s).pick_node(node, tx);
+            })
+            // Unique, unlike JS keys, which only siblings must not share.
+            .id(format!("effect-rune:{node}"))
+            .enabled(*enabled)
+            .checked(*checked);
+            if let Some(sc) = keys
+                .as_ref()
+                .and_then(|k| k.chords().first().map(ToString::to_string))
+                .and_then(|spec| spec.parse::<Shortcut>().ok())
+            {
+                item = item.key_equivalent(sc);
+            }
+            // The window (focused field first, then `on_key`) hears the keys before the menu,
+            // as on every other platform. Editing roles go to the menu first, as AppKit's do.
+            if !role.is_some_and(MenuRole::edits) {
+                item = item.keys_first();
+            }
+            Some(item)
         }
     }
 }

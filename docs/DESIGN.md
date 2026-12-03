@@ -316,6 +316,8 @@ The first five are button, text field, toggle, slider and list; the rest follow 
 | `kit.textField` | `rune::text_input(&TextEdit, ..)` via Kit's field | controlled `value`, `change: string`, `submit` |
 | `kit.list` | `rune_kit::List` (optional search, grouped rows, active and selected row) | items, controlled `selected`, `select`, `activate`; large lists use `virtualList` inside |
 | `kit.checkbox`, `kit.segmented`, `kit.select`, `kit.tabs`, … | rune-kit components, added after the first five | each is one registration |
+| `shortcut` | `AppSpec::on_key` / `El::on_key_preview` + `rune::Keybind` | draws nothing; `keys`, `scope`, `disabled`, `repeat`; `fire` (section 4.8) |
+| `menu`, `menuItem`, `menuSeparator` | `rune::MenuItem` via `AppHandle::set_menu` (macOS) | draw nothing; `title`; `label`, `keys`, `role`, `disabled`, `checked`; `select` (section 4.8) |
 | `defineRuneView(name)` | app registration (section 5) | |
 
 ### 4.3 Controlled inputs across a thread
@@ -386,6 +388,80 @@ Animation stays in Rune; JS describes intent:
   headless; there the reply lands a frame later.
 
 Reduced motion is Rune's job and needs nothing from us.
+
+### 4.8 Commands: shortcuts and menus
+
+Shortcuts and menus are view elements, not `RuneCommand`s: a menu's enabled and checked state is
+derived from the Model like any other view, and a shortcut lives exactly as long as the subtree
+that declares it. `RuneCommand` stays for one-shot requests (focus, scroll). Command elements draw
+nothing; `EffectView` keeps them out of layout and rebuilds a key table and a menu description
+from the node table after every commit.
+
+```ts
+view: (h, model) => h.col.children(
+  h.menu.title("File").children(
+    h.menuItem.label("Run").keys("mod+r").disabled(!model.canRun).on("select", Msg.Run()),
+    h.menuSeparator,
+    h.menuItem.label("Find in Files").keys("mod+shift+f").on("select", Msg.FindInFiles()),
+    h.menu.title("Recent").children(/* a submenu */)
+  ),
+  h.menu.title("Window").children(h.menuItem.label("Merge").keys("mod+alt+m").on("select", Msg.Merge())),
+  h.menu.title("Edit").children(h.menuItem.role("undo"), h.menuItem.role("copy"), h.menuItem.role("selectAll")),
+  model.searchOpen
+    ? h.col.children(
+      h.shortcut.keys("mod+f").on("fire", Msg.FocusSearch()),             // while the pane is mounted
+      h.shortcut.keys("escape").scope("focusWithin").on("fire", Msg.CloseSearch()),
+      h.kit.textField.prop("value", model.query)
+    )
+    : null
+)
+```
+
+**Chords.** `keys` takes a `Chord` (`"mod+shift+f"`, `"f5"`, `"escape"`), a list of alternatives,
+and optionally other chords per platform (`.keys("mod+y", { mac: "mod+shift+z" })`). The TS type
+`Chord` checks the shape at compile time: modifiers in the order `mod`, `ctrl`, `alt`, `shift`,
+`super`, then one key (a letter, digit, punctuation, `f1`–`f24` or a named key). `mod` is ⌘ on
+macOS and Ctrl on Windows and Linux; `ctrl` is always Control. Rust parses them with Rune's
+`Keybind`, so the matching (shifted characters, keyboard layouts, AltGr) is Rune's. A chord that
+does not parse is logged and binds nothing.
+
+**Precedence**, in Rune's key routing order:
+
+1. `focusWithin` shortcuts, while focus is inside the shortcut's parent element: the parent gets an
+   `on_key_preview`, which runs before the focused element. Outer parents first. Use it for keys a
+   field would otherwise take (Escape in a search box).
+2. The focused element. A text field keeps what it types and its own editing chords (⌘A, ⌘Z,
+   ⌘C/⌘X/⌘V, arrows, rich-text ⌘B/⌘I/⌘U); a Kit control keeps Space/Enter.
+3. Window shortcuts and menu items' keys, in tree order, from `AppSpec::on_key`. Any ⌘/Ctrl chord
+   a field does not use (⌘R, ⌘F, ⇧⌘F, ⌥⌘M) gets here even while typing; plain keys do not. With
+   nothing focused, they hear every key.
+
+So "focused editor beats shortcut" holds for what the editor uses, and ⌘/Ctrl shortcuts win
+otherwise. Key repeat fires only with `.repeat()`. A disabled shortcut or item, or one inside a
+disabled menu, does not take the key.
+
+**Menus.** Top-level `h.menu`s form the app's menu bar (`.app()` puts items into the application
+menu); nested ones are submenus. `select` arrives when an item is picked or its keys are pressed
+(step 3 above). A `role` (`undo`, `redo`, `cut`, `copy`, `paste`, `selectAll`, `minimize`,
+`close`, `quit`, `toggleFullScreen`) is a standard item: its label and keys are the platform's
+and the action runs without a message; editing roles act on the focused field and so never steal
+keys from it.
+
+| Platform | Menus | Keys |
+| --- | --- | --- |
+| macOS | Native menu bar (`AppHandle::set_menu`, `MenuItem::key_equivalent`), replaced on every change; the runner adds Rune's `standard_menus()` (Edit, Window), so roles AppKit already has are skipped | Window `on_key` first (Rune routes key equivalents through it, once), then AppKit |
+| Windows, Linux | None: Rune has no in-window menu bar and `set_menu` is unsupported. Apps that want one draw it (`EffectView::menus()` describes the bar, `pick_menu_item` fires an item) | Same precedence, from `on_key` |
+| iOS, headless | None | Same, from `on_key` (hardware keyboards) |
+
+**Hot reload.** The menus and key table are derived from the node table, which a swap replaces, so
+after a reload the bar is the new code's and nothing is added twice. A Rust host calls
+`EffectView::on_key` from its `AppSpec::on_key` and `with_menu_bar(f)` to receive `MenuItem`s; the
+runner does both.
+
+**Tests.** `crates/effect-rune/tests/commands.rs` synthesizes key events against a headless runtime
+(fires on the chord only; a focused field keeps typing and editing chords; `focusWithin` scope;
+unmount and disable; menus and roles). `crates/effect-rune-runner/tests/todo.rs` drives the todo
+example with `Harness::chord("mod+n")`, including a hot swap that renames a menu item.
 
 ## 5. Registration API (Rust)
 

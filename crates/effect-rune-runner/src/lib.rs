@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 
 use effect_rune::{EffectView, Registry};
 use effect_rune_js::{EffectRuntime, HostFunctions, Options, Reloader, Script};
-use rune::{App, AppHandle, AppSpec, Cx, El, WindowOptions};
+use rune::{App, AppHandle, AppSpec, Cx, El, KeyEvent, Tx, WindowOptions};
 use rune_kit::Kit;
 
 pub use config::{Command, Config, Theme};
@@ -116,6 +116,12 @@ impl RunnerState {
 /// The runner's view: the surface, filling the window.
 pub fn view(s: &RunnerState, cx: &mut Cx<RunnerState>) -> El {
     s.fx.view(cx)
+}
+
+/// The runner's window key handler: the script's shortcuts and menu items' keys, after the
+/// focused field had its turn (docs/DESIGN.md section 4.8).
+pub fn on_key(s: &mut RunnerState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    s.fx.on_key(ev, tx)
 }
 
 /// A runner: what to run, the window, and the host functions and native views it offers.
@@ -254,7 +260,8 @@ impl Runner {
             }
         }
         let title: &'static str = Box::leak(self.config.title.clone().into_boxed_str());
-        let spec = AppSpec::new(title, self.config.size, placeholder, view);
+        let mut spec = AppSpec::new(title, self.config.size, placeholder, view);
+        spec.on_key = Some(on_key);
         let mut window = WindowOptions {
             resizable: self.config.resizable,
             ..WindowOptions::default()
@@ -263,7 +270,10 @@ impl Runner {
         let app = App::new(spec)
             .app_id(self.config.app_id.clone())
             .window_options(window)
-            .args(self.config.rune_args.clone());
+            .args(self.config.rune_args.clone())
+            // macOS: Edit (undo, clipboard, select all) and Window (minimize, close) menus that
+            // keep text editing working beside the script's own menus.
+            .standard_menus();
         let handle = app.handle();
         let mut options = self.options();
         if self.services {
@@ -281,6 +291,16 @@ impl Runner {
         let state = self.state();
         app.init(move || {
             let mut s = state;
+            // The script's menus go to the native menu bar (macOS); elsewhere their keys still
+            // work through `on_key`.
+            if cfg!(target_os = "macos") {
+                let handle = launch.handle.clone();
+                s.fx.set_menu_bar(move |items| {
+                    if let Err(e) = handle.set_menu(items) {
+                        eprintln!("effect-rune-runner: menu: {e}");
+                    }
+                });
+            }
             s.launch = Some(launch);
             s.start();
             s

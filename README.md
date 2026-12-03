@@ -68,6 +68,10 @@ The TS app (`examples/counter/app.ts`) is plain `effect/ui`, written with the
 `@just-be/effect-rune` vocabulary (`h.col`, `h.text`, `h.kit.button`, ...). It runs in QuickJS on
 its own thread; Rune draws it natively.
 
+App menus and keyboard shortcuts are elements too: `h.menu`, `h.menuItem`, `h.menuSeparator` and
+`h.shortcut`, with typed chords (`"mod+shift+f"`: ⌘ on macOS, Ctrl elsewhere). See
+docs/DESIGN.md section 4.8.
+
 | Path | What |
 | --- | --- |
 | `crates/effect-rune` | Protocol types, `EffectView` (apply commits, memoized view), registrations, Kit controls |
@@ -81,7 +85,7 @@ its own thread; Rune draws it natively.
 | `examples/presets` | App registrations (leaf + container), Kit token styles; lifetime and failure fixtures |
 | `examples/form` | Controlled text fields, validation, focus and scroll requests |
 | `examples/feed` | Host functions (fetch, poll), `virtualList`, Kit list, enter/exit motion, `Live` values |
-| `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload |
+| `examples/todo-ts` | TS only, run by the runner: files service, motion, hot reload, app menus and shortcuts |
 | `scripts/pack.mjs` | npm tarballs: the library and `@just-be/effect-rune-<platform>` |
 | `scripts/smoke.mjs` | Installs the tarballs in a temp folder and runs todo-ts headless (CI, release) |
 | `scripts/init-check.mjs` | Runs `effect-rune init` from the tarballs, then `npm install` and `npm run check` in the new app (CI) |

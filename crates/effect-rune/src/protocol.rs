@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 /// Bumped on any change to these types. A host that receives a [`Hello`] with another version
 /// renders an error card naming both instead of applying commits it may misread.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A node allocated by the adapter. `0` is the surface's root.
 pub type NodeId = u32;
@@ -93,6 +93,27 @@ pub enum Kind {
     Registered {
         name: String,
     },
+    /// A keyboard shortcut (section 4.8): draws nothing; sends `fire` when its keys are pressed.
+    /// `props` are [`ShortcutProps`](crate::commands::ShortcutProps).
+    Shortcut,
+    /// A menu in the menu bar, or a submenu inside another `Menu`: draws nothing. `props` are
+    /// [`MenuProps`](crate::commands::MenuProps); its children are its items.
+    Menu,
+    /// A menu item: sends `select` when picked or its keys are pressed. `props` are
+    /// [`MenuItemProps`](crate::commands::MenuItemProps).
+    MenuItem,
+    /// A separator line between menu items.
+    MenuSeparator,
+}
+
+impl Kind {
+    /// The kinds that declare commands (shortcuts and menus) and draw nothing.
+    pub fn is_command(&self) -> bool {
+        matches!(
+            self,
+            Kind::Shortcut | Kind::Menu | Kind::MenuItem | Kind::MenuSeparator
+        )
+    }
 }
 
 /// One node's full state. Applying it replaces whatever the host had for `id`.

@@ -4,9 +4,13 @@
  * service; rows slide in and fade out; the footer shows the file and opens it in Finder. Ticking
  * the last open todo posts a notification (`RuneNotify`; on macOS only once packaged with
  * `effect-rune package`).
+ *
+ * Commands (docs/DESIGN.md section 4.8): a Todos menu with key equivalents (⌘N new todo, ⌘1–3
+ * filter, ⇧⌘⌫ clear done, ⌥⌘R show file) whose enabled and checked states follow the Model, an
+ * Edit menu of standard roles, and Escape scoped to the draft field to clear it.
  */
-import { Command, UiSchema } from "effect/ui"
-import { component, RuneFiles, RuneNotify, RuneShell } from "@just-be/effect-rune"
+import { Command, Renderer, UiSchema } from "effect/ui"
+import { type Chord, component, RuneCommand, RuneFiles, RuneNotify, type RuneNode, RuneShell } from "@just-be/effect-rune"
 import * as Effect from "effect/Effect"
 import * as Schema from "effect/Schema"
 
@@ -16,6 +20,9 @@ export type Todo = typeof Todo.Type
 const Filter = Schema.Literals(["all", "active", "done"])
 type Filter = typeof Filter.Type
 const FILTERS: ReadonlyArray<Filter> = ["all", "active", "done"]
+const FILTER_KEYS: Readonly<Record<Filter, Chord>> = { all: "mod+1", active: "mod+2", done: "mod+3" }
+
+const Draft = Renderer.ref<RuneNode>("draft")
 
 export const Message = UiSchema.TaggedEnum({
   Loaded: { file: Schema.String, todos: Schema.Array(Todo) },
@@ -27,7 +34,10 @@ export const Message = UiSchema.TaggedEnum({
   Removed: { id: Schema.Number },
   ClearedDone: {},
   Filtered: { filter: Filter },
-  Reveal: {}
+  Reveal: {},
+  NewTodo: {},
+  ClearedDraft: {},
+  Focused: { found: Schema.Boolean }
 })
 
 const Saved = Schema.Struct({ todos: Schema.Array(Todo) })
@@ -124,7 +134,10 @@ export const TodoApp = component({
       return $.evolve({ todos }).viewTransition().run(Save.make({ file: $.model.file, todos }))
     },
     Filtered: ($, { filter }) => $.evolve({ filter }).viewTransition(),
-    Reveal: $ => $.model.file === "" ? $.model : $.run(Reveal.make({ file: $.model.file }))
+    Reveal: $ => $.model.file === "" ? $.model : $.run(Reveal.make({ file: $.model.file })),
+    NewTodo: $ => $.run(RuneCommand.focus(Draft, r => Message.Focused(r))),
+    ClearedDraft: ({ model }) => ({ ...model, draft: "" }),
+    Focused: ({ model }) => model
   },
   view: (h, model) => {
     const left = model.todos.filter(t => !t.done).length
@@ -143,7 +156,34 @@ export const TodoApp = component({
             .on("press", Message.Removed({ id: t.id }))
         )
     const items = shown(model)
+    const menus = [
+      h.menu.title("Todos").children(
+        h.menuItem.key("menu-new").label("New Todo").keys("mod+n").disabled(!model.loaded)
+          .on("select", Message.NewTodo()),
+        h.menuSeparator,
+        ...FILTERS.map(f =>
+          h.menuItem.key(`menu-filter-${f}`).label(`Show ${f[0]!.toUpperCase() + f.slice(1)}`)
+            .keys(FILTER_KEYS[f]).checked(model.filter === f).on("select", Message.Filtered({ filter: f }))
+        ),
+        h.menuSeparator,
+        h.menuItem.key("menu-clear").label("Clear Done").keys("mod+shift+backspace").disabled(done === 0)
+          .on("select", Message.ClearedDone()),
+        h.menuItem.key("menu-reveal").label("Show File").keys("mod+alt+r").disabled(model.file === "")
+          .on("select", Message.Reveal())
+      ),
+      // Standard items: on macOS the system's Edit menu already has them, so they add nothing there.
+      h.menu.title("Edit").children(
+        h.menuItem.role("undo"),
+        h.menuItem.role("redo"),
+        h.menuSeparator,
+        h.menuItem.role("cut"),
+        h.menuItem.role("copy"),
+        h.menuItem.role("paste"),
+        h.menuItem.role("selectAll")
+      )
+    ]
     return h.col.style({ w: "full", h: "full", px: 24, pt: 40, pb: 16, gap: 14, fill: "bg" }).children(
+      ...menus,
       h.row.style({ w: "full", gap: 12, align: "center" }).children(
         h.text.style({ font: "bodyMedium", size: 24 }).children("Todos"),
         h.spacer,
@@ -153,9 +193,11 @@ export const TodoApp = component({
             .on("press", Message.Filtered({ filter: f }))
         )
       ),
-      h.row.style({ w: "full", gap: 8, align: "center" }).children(
+      h.row.key("draft-row").style({ w: "full", gap: 8, align: "center" }).children(
+        // Escape clears the draft, only while the field has focus.
+        h.shortcut.keys("escape").scope("focusWithin").on("fire", Message.ClearedDraft()),
         h.box.style({ grow: 1 }).children(
-          h.kit.textField.key("draft").prop("value", model.draft).prop("placeholder", "What needs doing?")
+          h.kit.textField.key("draft").ref(Draft).prop("value", model.draft).prop("placeholder", "What needs doing?")
             .prop("disabled", !model.loaded)
             .on("change", text => Message.Typed({ text }))
             .on("submit", Message.Added())
