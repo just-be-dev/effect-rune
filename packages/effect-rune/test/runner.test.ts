@@ -8,7 +8,7 @@ const bases = { cwd: "/work", root: "/app" }
 describe("chooseRunner", () => {
   test("the environment variable beats package.json", () => {
     const r = chooseRunner({ env: "/env/runner", config: "../crates/runner" }, bases)
-    expect(r).toEqual({ path: "/env/runner", from: "EFFECT_RUNE_RUNNER" })
+    expect(r).toEqual({ path: path.resolve("/env/runner"), from: "EFFECT_RUNE_RUNNER" })
   })
 
   test("--runner beats both", () => {
