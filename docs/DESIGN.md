@@ -1510,6 +1510,76 @@ runs and (MSI) uninstalls in the `check` jobs, and installs and runs on a fresh 
   `unsupported`); SVG and raster images decode through Rune (`resvg`, `image`); remote images
   on web use the browser's fetch.
 
+### Malleable apps: LiveStore and LiveCode (experimental)
+
+A minimal malleable app (`examples/malleable`): the window shows a counter and an editor on the
+counter's own source. Apply type-checks the edit, rebuilds the bundle and swaps it in; the count
+survives the swap, a restart, and a schema change it no longer fits. Both pieces are marked
+experimental: their API may change without a protocol bump.
+
+**LiveStore: state outside the script.** The QuickJS runtime is disposable, so state that must
+outlive it lives in the host. `effect_rune_js::LiveStore` is a map of JSON snapshots by key
+(shared, cheap to clone). `Options::store` hands it to a runtime, which exposes it to JS
+as synchronous `__rune.store` get/set/keys (synchronous so `init` can read it before the first
+render, with no host call round trip). The runner keeps one store for its whole life and gives
+it to every script it starts (`Runner::store`), so a restart reads what the last script wrote.
+Snapshots are held in memory only; they are not written to disk.
+
+On the TS side `LiveStore.persist(component, { key? })` wraps a component: after each `update`
+that changed the Model it encodes the Model with the component's schema and writes it to the
+slot (the component's name by default, or a key per instance from its props), and its `init`
+starts from the slot when there is one. `LiveStore.get/set/remove/keys` are there for state that
+is not a Model.
+
+**Schema changes fall back, never fail.** A snapshot that does not decode with the current
+Model schema (a field renamed or retyped) does not stop the app: `init` runs as on a first
+start, the snapshot moves to a `<key>~stale` slot, and `LiveStore.fallbacks()` lists it so the app
+can say so (the example's editor shows a warning line per fallback, with the decode error).
+Reading a slot tries the stale one too, so an undo that brings the old schema back also brings
+the old state back.
+
+**LiveCode: the edit loop.** `effect-rune run main.ts --live` passes the runner
+`--live-code {root, bundle, check}`: the source root, the command that rebuilds the bundle (this
+CLI's own bundle step) and the checker argv (`tsc --noEmit --pretty false -p <root>` from the
+app's `typescript`, or `EFFECT_RUNE_CHECKER`; with neither, edits are not checked and the CLI says
+so). The runner's `LiveCode` installs host functions behind `LiveCode` in TS:
+
+| TS | What it does |
+| --- | --- |
+| `LiveCode.read(file)` | The source of a `.ts`/`.tsx` file under the root (relative, no `..`) |
+| `LiveCode.apply(file, source)` | Write, check, bundle, reload; `Applied`, `Rejected` (diagnostics) or `BuildFailed` |
+| `LiveCode.undo()` | Put back the file of the last applied edit, rebuild, reload |
+| `LiveCode.reload()` | Rebuild from the files on disk and reload (the in-app Reload) |
+| `LiveCode.status()` | Editable files, undo depth, the last outcome, the reload time |
+
+A rejected or failed edit puts the file back before returning; the running script is not
+touched. The checker is a trait (`live_code::Checker`); the default shells out and parses
+`file(line,col): error TSxxxx: message` lines, keeping the raw output for anything else. The
+undo stack and the last outcome live in the host, because a reload replaces the script that
+asked for it, usually before the reply arrives: the new script reads them with `status()`.
+
+**Hot swap or restart.** After a successful build the runner reloads the app part as `--watch`
+does: `effect/ui`'s hot hook swaps the new code in and keeps the running Models (an edit to a
+view, to `update`, or to `init`, which only runs when there is no Model). When the swap is
+refused (the Model schema changed), the runner restarts the script, and persisted components come
+back from `LiveStore`, or fall back as above.
+
+**Measured** (`crates/effect-rune-runner/tests/malleable.rs` and the example, debug runner,
+M1 Pro, tsc 7.0.2 warm): check 300 to 330 ms, bundle 180 to 190 ms, hot swap 5 ms, restart
+about 120 ms; a rejected edit costs the check only (about 310 ms). The test drives the whole loop
+headless on a sandbox copy of the example: a UI edit from the in-app editor (hot), an `init`
+edit (hot, count kept), a schema change (restart, count restored), a breaking schema change
+(fresh counter, fallback listed; undo restores the old count) and a type error (rejected,
+nothing reloads, file unchanged).
+
+**Gaps.** Snapshots are in memory, so quitting the app loses them (a disk-backed store is the
+next step, keyed by app id). No migrations: a snapshot either decodes or falls back. The check
+runs the whole project each time; tsgo's LSP mode would make it incremental. The editor is a
+plain `kit.textArea` (no highlighting, no inline diagnostics). Only files at the app's root are
+editable.
+
+![The editor rejected a type error; the count kept](screenshots/malleable-type-error.png)
+
 ### 0.3.0 (release candidate)
 
 0.3.0 gathers six feature branches; workspace and npm versions are `0.3.0`, protocol **v7**

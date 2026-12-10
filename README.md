@@ -51,6 +51,7 @@ Details are in [docs/DESIGN.md](docs/DESIGN.md).
 - `h.kit.textArea`, a multi-line editor, and `h.popover`, which floats over an element or a text caret (section 4.5).
 - Selection, highlights and find in `h.text` and `h.kit.markdown`. `.highlight(id)` on a popover anchors it to a highlighted range (section 4.9).
 - `h.kit.markdown`, `h.kit.mermaid` and `h.kit.image`. Links never open by themselves: the app gets a `link` event and decides what to do.
+- Experimental: `LiveStore` keeps component Models across script restarts, and `LiveCode` (`effect-rune run --live`) lets an app edit, type-check and reload its own source (section 8, "Malleable apps").
 
 ## Examples
 
@@ -66,6 +67,7 @@ Run a Rust-hosted example with `mise install && bun install`, then `cargo run -p
 - `presets`: custom registrations and Kit token styles.
 - `todo-ts`: TypeScript only. Files service, motion, hot reload.
 - `notes`: TypeScript only. A Markdown notes app with a split view, find and comments.
+- `malleable`: TypeScript only. Edit the app's source from inside the window: Apply type-checks, rebuilds and hot swaps, and the state survives restarts and schema changes (`LiveStore`, `LiveCode`, experimental).
 
 Run the TypeScript-only ones against a locally built runner:
 
