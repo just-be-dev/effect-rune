@@ -24,6 +24,7 @@
 //! ```
 
 pub mod config;
+pub mod live_code;
 pub mod notify;
 pub mod services;
 pub mod socket;
@@ -32,11 +33,12 @@ use std::io::BufRead;
 use std::sync::{Arc, Mutex};
 
 use effect_rune::{EffectView, Registry};
-use effect_rune_js::{EffectRuntime, HostFunctions, Options, Reloader, Script};
+use effect_rune_js::{EffectRuntime, HostFunctions, LiveStore, Options, Reloader, Script};
 use rune::{App, AppHandle, AppSpec, Cx, El, KeyEvent, Tx, WindowOptions};
 use rune_kit::Kit;
 
 pub use config::{Command, Config, Theme};
+pub use live_code::{LiveCode, LiveCodeConfig};
 pub use services::ServiceConfig;
 
 /// The error card's note under a view the runner has no registration for.
@@ -132,6 +134,7 @@ pub struct Runner {
     registry: fn() -> Registry<RunnerState>,
     services: bool,
     dirs_root: Option<std::path::PathBuf>,
+    store: LiveStore,
 }
 
 impl Runner {
@@ -142,6 +145,7 @@ impl Runner {
             registry: Registry::kit,
             services: true,
             dirs_root: None,
+            store: LiveStore::new(),
         }
     }
 
@@ -220,7 +224,14 @@ impl Runner {
             .flatten()
     }
 
-    /// The script's options: the host functions, and `hot` under `--watch`.
+    /// Experimental: the snapshots every script this runner starts shares (`LiveStore` in TS).
+    /// They live as long as the runner, so a restarted script starts from them.
+    pub fn store(&self) -> LiveStore {
+        self.store.clone()
+    }
+
+    /// The script's options: the host functions, the store, and `hot` under `--watch` and
+    /// `--live-code`.
     pub fn options(&self) -> Options {
         let host = if self.services {
             services::install(
@@ -237,7 +248,8 @@ impl Runner {
         };
         Options {
             host,
-            hot: self.config.watch,
+            hot: self.config.watch || self.config.live_code.is_some(),
+            store: self.store.clone(),
             ..Options::default()
         }
     }
@@ -248,7 +260,8 @@ impl Runner {
     }
 
     /// The Rune app: the window, the script started at init and shut down on quit, and under
-    /// `--watch` a thread taking `reload`/`restart` lines from stdin.
+    /// `--watch` a thread taking `reload`/`restart` lines from stdin, and under `--live-code` the
+    /// `LiveCode` host functions.
     pub fn app(self) -> App<RunnerState> {
         if let Some(icon) = &self.config.icon {
             match std::fs::read(icon) {
@@ -280,11 +293,17 @@ impl Runner {
         if self.services {
             options.host = services::install_ui(options.host, handle.clone(), |s| &mut s.fx);
         }
+        let reloader: Arc<Mutex<Option<Reloader>>> = Arc::default();
+        if let Some(live) = &self.config.live_code {
+            let (handle, reloader, app) = (handle.clone(), reloader.clone(), self.app_part());
+            let code = LiveCode::new(live, move || reload(&handle, &reloader, app.as_ref()));
+            options.host = code.install(options.host);
+        }
         let launch = Launch {
             script: self.script(),
             options,
             handle,
-            reloader: Arc::default(),
+            reloader,
         };
         if self.config.watch {
             watch(launch.clone(), self.app_part());
@@ -321,6 +340,31 @@ fn placeholder() -> RunnerState {
     RunnerState::new(Registry::kit(), Theme::System)
 }
 
+/// Stops the script and starts it again from the bundle on disk, on the UI thread.
+fn restart(handle: &AppHandle<RunnerState>, why: &str) {
+    eprintln!("effect-rune: restarting ({why})");
+    handle.update(|s, _| s.restart());
+}
+
+/// Swaps the app part in (keeping the Models), or restarts the script when it cannot. Blocks
+/// until the script answered the swap: call it off the UI thread.
+fn reload(
+    handle: &AppHandle<RunnerState>,
+    reloader: &Mutex<Option<Reloader>>,
+    app_part: Option<&Script>,
+) {
+    let running = reloader.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match (running, app_part) {
+        (Some(r), Some(app)) => match r.hot(app.clone()) {
+            Ok(true) => eprintln!("effect-rune: hot swapped, Models kept"),
+            Ok(false) => restart(handle, "the change cannot hot swap"),
+            Err(e) => restart(handle, &format!("the reload failed: {e}")),
+        },
+        (None, _) => restart(handle, "the script is not running"),
+        (_, None) => restart(handle, "the bundle has no separate app part"),
+    }
+}
+
 /// Takes `effect-rune run --watch`'s commands from stdin: `reload` swaps the app part in
 /// (restarting when it cannot), `restart` starts the script again. Each prints its outcome on
 /// stderr for the CLI to show.
@@ -328,30 +372,11 @@ fn watch(launch: Launch, app_part: Option<Script>) {
     let spawn = std::thread::Builder::new()
         .name("effect-rune-watch".into())
         .spawn(move || {
-            let restart = |why: &str| {
-                eprintln!("effect-rune: restarting ({why})");
-                launch.handle.update(|s, _| s.restart());
-            };
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else { return };
                 match line.trim() {
-                    "reload" => {
-                        let reloader = launch
-                            .reloader
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone();
-                        match (reloader, &app_part) {
-                            (Some(r), Some(app)) => match r.hot(app.clone()) {
-                                Ok(true) => eprintln!("effect-rune: hot swapped, Models kept"),
-                                Ok(false) => restart("the change cannot hot swap"),
-                                Err(e) => restart(&format!("the reload failed: {e}")),
-                            },
-                            (None, _) => restart("the script is not running"),
-                            (_, None) => restart("the bundle has no separate app part"),
-                        }
-                    }
-                    "restart" => restart("asked"),
+                    "reload" => reload(&launch.handle, &launch.reloader, app_part.as_ref()),
+                    "restart" => restart(&launch.handle, "asked"),
                     "" => {}
                     other => eprintln!("effect-rune-runner: unknown command {other:?}"),
                 }

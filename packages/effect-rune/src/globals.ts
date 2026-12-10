@@ -10,6 +10,7 @@ interface HostGlobals {
   queueMicrotask(callback: () => void): void
   readonly console: {
     debug(...data: ReadonlyArray<unknown>): void
+    warn(...data: ReadonlyArray<unknown>): void
     error(...data: ReadonlyArray<unknown>): void
   }
   readonly TextEncoder: new() => { encode(input: string): Uint8Array }
@@ -22,9 +23,10 @@ const host = (): HostGlobals => globalThis as unknown as HostGlobals
 /** `globalThis.queueMicrotask`. */
 export const queueMicrotask = (callback: () => void): void => host().queueMicrotask(callback)
 
-/** `globalThis.console`, the two methods the library logs with. */
+/** `globalThis.console`, the methods the library logs with. */
 export const console: HostGlobals["console"] = {
   debug: (...data) => host().console.debug(...data),
+  warn: (...data) => host().console.warn(...data),
   error: (...data) => host().console.error(...data)
 }
 

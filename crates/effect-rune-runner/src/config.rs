@@ -30,6 +30,8 @@ options:
   --app-id <id>           names the app's config and data folders (default: dev.effect-rune.app)
   --icon <png>            the window, taskbar and Dock icon while the app runs
   --watch                 take `reload` / `restart` lines on stdin (`effect-rune run --watch`)
+  --live-code <json>      experimental: let the app edit, check and reload its own source
+                          (JSON {root, bundle, check}; `effect-rune run --live`)
   --version               print the runner and protocol versions
 
 Arguments after `--` go to Rune (`--snap shot.png --at 2`, `--tree`, ...).";
@@ -59,6 +61,8 @@ pub struct Config {
     pub icon: Option<PathBuf>,
     /// Read `reload`/`restart` commands from stdin and mount with `effect/ui`'s hot hook.
     pub watch: bool,
+    /// Experimental: the app's edit loop (`LiveCode`); also mounts with the hot hook.
+    pub live_code: Option<Box<crate::live_code::LiveCodeConfig>>,
     /// Passed to Rune (`App::args`).
     pub rune_args: Vec<String>,
 }
@@ -75,6 +79,7 @@ impl Default for Config {
             app_id: "dev.effect-rune.app".into(),
             icon: None,
             watch: false,
+            live_code: None,
             rune_args: Vec::new(),
         }
     }
@@ -134,6 +139,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             "--app-id" => c.app_id = value("--app-id")?,
             "--icon" => c.icon = Some(PathBuf::from(value("--icon")?)),
             "--watch" => c.watch = true,
+            "--live-code" => {
+                let json = value("--live-code")?;
+                c.live_code = Some(Box::new(
+                    serde_json::from_str(&json).map_err(|e| format!("bad --live-code: {e}"))?,
+                ));
+            }
             f if f.starts_with('-') => return Err(format!("unknown option {f}")),
             _ => c.parts.push(PathBuf::from(a)),
         }
@@ -252,6 +263,22 @@ mod tests {
         assert!(c.watch);
         assert_eq!(c.parts, [PathBuf::from("vendor.js"), "app.js".into()]);
         assert_eq!(c.rune_args, ["--snap", "shot.png"]);
+        assert_eq!(c.live_code, None);
+    }
+
+    #[test]
+    fn parses_live_code() {
+        let c = run(&[
+            "--live-code",
+            r#"{"root":"/src/app","bundle":["bun","x=1"],"check":["tsc","--noEmit"]}"#,
+            "app.js",
+        ])
+        .unwrap();
+        let live = c.live_code.unwrap();
+        assert_eq!(live.root, PathBuf::from("/src/app"));
+        assert_eq!(live.bundle, ["bun", "x=1"]);
+        assert_eq!(live.check, ["tsc", "--noEmit"]);
+        assert!(run(&["--live-code", "{", "app.js"]).is_err());
     }
 
     #[test]

@@ -24,11 +24,13 @@ use rune::AppHandle;
 
 mod host;
 mod sourcemap;
+mod store;
 mod stream;
 #[cfg(feature = "testing")]
 pub mod testing;
 
 pub use host::{HostFunctions, HostResult, running_host_threads};
+pub use store::LiveStore;
 pub use stream::{Buffer, Closed, Strategy, StreamSink};
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -157,6 +159,9 @@ pub struct Options {
     /// Mount with `effect/ui`'s hot hook (`RuneApp.run`'s `hot` default), for
     /// [`Reloader::hot`]. `effect-rune run --watch` sets it.
     pub hot: bool,
+    /// Experimental: the snapshots the script reads and writes synchronously (`__rune.store`,
+    /// `LiveStore` in TS). Hand the same store to the next runtime and it starts from them.
+    pub store: LiveStore,
 }
 
 impl Default for Options {
@@ -177,6 +182,7 @@ impl Default for Options {
             }),
             host: HostFunctions::default(),
             hot: false,
+            store: LiveStore::default(),
         }
     }
 }
@@ -189,6 +195,8 @@ impl fmt::Debug for Options {
             .field("startup_limit", &self.startup_limit)
             .field("shutdown_timeout", &self.shutdown_timeout)
             .field("host", &self.host)
+            .field("hot", &self.hot)
+            .field("store", &self.store)
             .finish_non_exhaustive()
     }
 }
@@ -484,6 +492,7 @@ impl<F: FnMut(Outbound)> Js<F> {
         let streams = self.streams.clone();
         let fns = self.options.host.clone();
         let hot_mount = self.options.hot;
+        let store = self.options.store.clone();
         self.arm(self.options.startup_limit);
         let result = self.ctx.with(|ctx| -> Result<(), String> {
             let host = || -> rquickjs::Result<()> {
@@ -575,6 +584,26 @@ impl<F: FnMut(Outbound)> Js<F> {
                         },
                     )?,
                 )?;
+                let s = store.clone();
+                bridge.set(
+                    "storeGet",
+                    Function::new(ctx.clone(), move |key: String| s.get(&key))?,
+                )?;
+                let s = store.clone();
+                bridge.set(
+                    "storeSet",
+                    Function::new(
+                        ctx.clone(),
+                        move |key: String, json: Option<String>| match json {
+                            Some(j) => s.set(key, j),
+                            None => {
+                                s.remove(&key);
+                            }
+                        },
+                    )?,
+                )?;
+                let s = store.clone();
+                bridge.set("storeKeys", Function::new(ctx.clone(), move || s.keys())?)?;
                 g.set("__rune_host", bridge)?;
                 ctx.eval::<(), _>(PRELUDE)?;
                 ctx.eval::<(), _>(WEB)?;

@@ -18,6 +18,7 @@ import { type Adapter, makeAdapter, type Transport } from "./adapter.ts"
 import { type HostStream, type LiveValue, RuneHost, type StreamBatch, type StreamBuffer } from "./command.ts"
 import { console, queueMicrotask } from "./globals.ts"
 import type { Commit, Event, Hello } from "./protocol/index.ts"
+import type { StoreBridge } from "./liveStore.ts"
 import type { Elements } from "./vocabulary.ts"
 
 export {
@@ -42,6 +43,8 @@ export {
 } from "./command.ts"
 export * as RuneHostFn from "./host.ts"
 export * as RuneLive from "./live.ts"
+export { type Fallback, LiveStore, type PersistOptions, type StoreBridge } from "./liveStore.ts"
+export { ApplyResult, CheckDiagnostic, LiveCode, LiveCodeStatus, Timings } from "./liveCode.ts"
 export { HostCallError } from "./host.ts"
 export { RuneClipboard, RuneFiles, RuneHttp, RuneNotify, RunePrefs, RuneShell } from "./services.ts"
 export * as RuneServices from "./services.ts"
@@ -161,6 +164,8 @@ export interface NativeBridge {
   pullStream(id: number): StreamBatch
   closeStream(id: number): void
   setLive(name: string, value: LiveValue): void
+  /** Experimental: JSON snapshots the host keeps across restarts (`LiveStore`). */
+  readonly store?: StoreBridge | undefined
   dispatch: ((event: Event) => void) | undefined
   close: (() => Promise<void>) | undefined
   /** Hot reload: `enabled` under `effect-rune run --watch`; `reloading` while new code evaluates. */

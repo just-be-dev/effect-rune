@@ -56,22 +56,14 @@ impl<S: 'static> Harness<S> {
     /// `console` line; [`logs`](Self::logs) keeps a copy.
     pub fn start_with(
         script: Script,
-        mut options: Options,
+        options: Options,
         mut state: S,
         view: fn(&S, &mut Cx<S>) -> El,
         lens: fn(&mut S) -> &mut EffectView<S>,
         size: (f32, f32),
     ) -> Self {
         let logs: Arc<Mutex<Vec<(Level, String)>>> = Arc::default();
-        let (keep, next) = (logs.clone(), options.log.clone());
-        options.log = Arc::new(move |level, msg| {
-            keep.lock().unwrap().push((level, msg.to_owned()));
-            next(level, msg);
-        });
-        let (tx, rx) = mpsc::channel();
-        let js = EffectRuntime::start(script, options, move |m| {
-            let _ = tx.send(m);
-        });
+        let (js, rx) = spawn(script, options, &logs);
         lens(&mut state).connect(js.events());
         lens(&mut state).connect_lives(js.lives());
         let rt = Runtime::new(state, view, size, Env::new(true, 1.0));
@@ -123,7 +115,18 @@ impl<S: 'static> Harness<S> {
 
     /// Pumps until `done`, failing after [`TIMEOUT`] or when the script fails.
     pub fn until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
-        let deadline = Instant::now() + TIMEOUT;
+        self.until_within(what, TIMEOUT, done);
+    }
+
+    /// [`Harness::until`] with its own deadline, for waits on slow outside work (a type
+    /// check, a bundle) that a loaded machine can stretch past [`TIMEOUT`].
+    pub fn until_within(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        done: impl Fn(&mut Self) -> bool,
+    ) {
+        let deadline = Instant::now() + timeout;
         loop {
             self.pump();
             if done(self) {
@@ -312,6 +315,35 @@ impl<S: 'static> Harness<S> {
         r
     }
 
+    /// The running script's reloader, for code under test that reloads it from another thread.
+    pub fn reloader(&self) -> crate::Reloader {
+        self.js.as_ref().expect("running").reloader()
+    }
+
+    /// Restarts the script as a runner does when a change cannot hot swap: shuts the running one
+    /// down, forgets the tree (`EffectView::reset`), starts `script` with `options` and waits
+    /// for its first commit. What the old script committed meanwhile is dropped. State carries
+    /// over only through `options.store`.
+    pub fn restart(&mut self, script: Script, options: Options) {
+        if let Some(js) = self.js.take() {
+            js.shutdown();
+        }
+        let (js, rx) = spawn(script, options, &self.logs);
+        self.rx = rx;
+        let lens = self.lens;
+        let (events, lives) = (js.events(), js.lives());
+        self.rt.update(move |s, _| {
+            let view = lens(s);
+            view.reset();
+            view.connect(events);
+            view.connect_lives(lives);
+        });
+        self.js = Some(js);
+        self.until("the first commit after the restart", |h| {
+            *h.status() == Status::Running
+        });
+    }
+
     /// Closes the script's scope as the app's quit does, waits for its finalizers, and joins the
     /// thread. What the finalizers logged is in [`logs`](Self::logs) after this returns.
     pub fn shutdown(&mut self) {
@@ -328,6 +360,25 @@ impl<S: 'static> Drop for Harness<S> {
             js.shutdown();
         }
     }
+}
+
+/// Starts `script` with a channel as its transport, keeping a copy of its `console` lines in
+/// `logs` besides `options.log`.
+fn spawn(
+    script: Script,
+    mut options: Options,
+    logs: &Arc<Mutex<Vec<(Level, String)>>>,
+) -> (EffectRuntime, mpsc::Receiver<Outbound>) {
+    let (keep, next) = (logs.clone(), options.log.clone());
+    options.log = Arc::new(move |level, msg| {
+        keep.lock().unwrap().push((level, msg.to_owned()));
+        next(level, msg);
+    });
+    let (tx, rx) = mpsc::channel();
+    let js = EffectRuntime::start(script, options, move |m| {
+        let _ = tx.send(m);
+    });
+    (js, rx)
 }
 
 /// The `KeyEvent` this platform's keyboard sends for the chord `spec`: a character with ⌘/Ctrl,

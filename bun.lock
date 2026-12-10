@@ -59,6 +59,18 @@
         "typescript": "7.0.2",
       },
     },
+    "examples/malleable": {
+      "name": "@effect-rune-examples/malleable",
+      "version": "0.1.0",
+      "dependencies": {
+        "@just-be/effect-rune": "workspace:*",
+        "effect": "4.2.0",
+      },
+      "devDependencies": {
+        "@types/bun": "1.3.14",
+        "typescript": "7.0.2",
+      },
+    },
     "examples/markdown": {
       "name": "@effect-rune-examples/markdown",
       "dependencies": {
@@ -135,6 +147,8 @@
     "@effect-rune-examples/feed": ["@effect-rune-examples/feed@workspace:examples/feed"],
 
     "@effect-rune-examples/form": ["@effect-rune-examples/form@workspace:examples/form"],
+
+    "@effect-rune-examples/malleable": ["@effect-rune-examples/malleable@workspace:examples/malleable"],
 
     "@effect-rune-examples/markdown": ["@effect-rune-examples/markdown@workspace:examples/markdown"],
 

@@ -1,6 +1,6 @@
 // What a browser or Node would give Effect, evaluated before the bundle (docs/DESIGN.md section 2).
 // Rust installs `__log(level, message)`, `__now()` and `__rune_host` ({ hello, commit, call,
-// cancel, live, streamOpen, streamPull, streamClose }) first.
+// cancel, live, streamOpen, streamPull, streamClose, storeGet, storeSet, storeKeys }) first.
 ;(function (g) {
   "use strict"
   var log = g.__log, now = g.__now, host = g.__rune_host
@@ -260,6 +260,8 @@
     closeStream: closeStream,
     wakeStream: wakeStream,
     setLive: host.live,
+    // Experimental: JSON snapshots the host keeps across restarts (`LiveStore`).
+    store: { get: host.storeGet, set: host.storeSet, keys: host.storeKeys },
     runTimers: runTimers,
     dispatch: undefined,
     close: undefined

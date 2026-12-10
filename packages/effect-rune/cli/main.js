@@ -24,6 +24,9 @@ const USAGE = `usage: effect-rune <command>
   run <app.ts> [options] [-- <rune flags>]   bundle the app and open it in a window
       --watch                rebuild on save and reload the window (Models kept where they can)
       --prod                 production conditions, minified (no hot reload)
+      --live                 experimental: the app may edit, type-check and reload its own
+                             source from inside the window (LiveCode); checker: EFFECT_RUNE_CHECKER
+                             (e.g. "tsrs --noEmit -p ."), else the app's TypeScript (tsgo in 7)
       --title <text>         window title       } default: "effectRune" in the app's
       --size <w>x<h>         window size        } package.json, then the runner's
       --min-size <w>x<h>     smallest size      } defaults
@@ -213,9 +216,42 @@ const cacheDir = (/** @type {string} */ root, /** @type {string} */ entry) => {
   return path.join(base, id)
 }
 
+/**
+ * The type checker `--live` runs after each edit: `EFFECT_RUNE_CHECKER` split on spaces, else
+ * the app's own TypeScript (`tsc` of TypeScript 7 is tsgo) through this JS runtime, so it runs
+ * the same on every platform. Empty when there is neither: edits are not checked.
+ * @param {string} root
+ * @returns {string[]}
+ */
+const checker = root => {
+  const env = process.env.EFFECT_RUNE_CHECKER?.trim()
+  if (env) return env.split(/\s+/)
+  try {
+    // The package's `exports` hide `bin/`: find it from package.json's `bin`.
+    const manifest = createRequire(path.join(root, "package.json")).resolve("typescript/package.json")
+    const bin = JSON.parse(fs.readFileSync(manifest, "utf8")).bin
+    const tsc = path.join(path.dirname(manifest), typeof bin === "string" ? bin : bin.tsc)
+    return [process.execPath, tsc, "--noEmit", "--pretty", "false", "-p", root]
+  } catch {
+    process.stderr.write("effect-rune: no TypeScript in the app, so --live edits are not type-checked\n")
+    return []
+  }
+}
+
+/**
+ * `--live`'s runner config: the source root, how to rebuild the parts the runner runs (this CLI's
+ * `bundle --split` into the same folder), and the checker.
+ * @param {string} entry @param {string} out @param {string} root
+ */
+const liveCode = (entry, out, root) => ({
+  root,
+  bundle: [process.execPath, path.join(here, "main.js"), "bundle", path.resolve(entry), "--split", out],
+  check: checker(root)
+})
+
 /** @param {string[]} argv */
 const run = async argv => {
-  const { flags, positional, rest } = parseArgs(argv, new Set(["watch", "prod"]))
+  const { flags, positional, rest } = parseArgs(argv, new Set(["watch", "prod", "live"]))
   const entry = positional[0]
   if (entry === undefined || positional.length > 1) throw new Exit(`run takes one entry file\n\n${USAGE}`, 2)
   if (!fs.existsSync(entry)) throw new Exit(`no such file: ${entry}`)
@@ -224,6 +260,8 @@ const run = async argv => {
   const config = /** @type {Record<string, unknown>} */ (app?.json?.effectRune ?? {})
   const watch = flags.watch === true
   if (watch && flags.prod === true) throw new Exit("--watch and --prod do not go together", 2)
+  const live = flags.live === true
+  if (live && (watch || flags.prod === true)) throw new Exit("--live goes without --watch and --prod", 2)
 
   const runner = findRunner(flags.runner, config.runner, root)
   if (runner.checkVersion) {
@@ -256,6 +294,11 @@ const run = async argv => {
     })
     parts = b.parts
     dispose = b.dispose
+  } else if (live) {
+    // The runner rebuilds these two parts itself, with this CLI, after each edit.
+    const b = await devBundle(entry, out, { root })
+    await b.dispose()
+    parts = b.parts
   } else {
     parts = await bundle(entry, path.join(out, "app.js"), { dev: flags.prod !== true })
   }
@@ -264,6 +307,7 @@ const run = async argv => {
   }
 
   const args = [...windowArgs(config, flags), ...(watch ? ["--watch"] : []), ...parts]
+  if (live) args.unshift("--live-code", JSON.stringify(liveCode(entry, out, root)))
   if (rest.length > 0) args.push("--", ...rest)
   const child = spawn(runner.path, args, { stdio: [watch ? "pipe" : "ignore", "inherit", "inherit"] })
   send = what => child.stdin?.write(`${what}\n`)

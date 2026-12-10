@@ -1,0 +1,36 @@
+{
+  "name": "@effect-rune-examples/malleable",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/just-be-dev/effect-rune.git"
+  },
+  "type": "module",
+  "scripts": {
+    "start": "effect-rune run main.ts --live",
+    "check": "tsc --noEmit -p ."
+  },
+  "version": "0.1.0",
+  "description": "A malleable app: edit its source from inside the window; state survives the reload.",
+  "effectRune": {
+    "title": "Malleable",
+    "size": [
+      1100,
+      760
+    ],
+    "minSize": [
+      760,
+      480
+    ],
+    "appId": "dev.effect-rune.malleable"
+  },
+  "dependencies": {
+    "@just-be/effect-rune": "workspace:*",
+    "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "examples/*"]
-# examples/todo-ts and examples/notes are TS only (the runner runs them).
-exclude = ["spikes", "examples/todo-ts", "examples/notes"]
+# examples/todo-ts, examples/notes and examples/malleable are TS only (the runner runs them).
+exclude = ["spikes", "examples/todo-ts", "examples/notes", "examples/malleable"]
 
 [workspace.package]
 edition = "2024"
