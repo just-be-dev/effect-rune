@@ -23,11 +23,14 @@ use effect_rune_runner::{Config, LiveCode, LiveCodeConfig, Runner, RunnerState, 
 /// busy with the rest of the workspace's tests can stretch well past the harness's default.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The repo root. Not `canonicalize`d: on Windows that gives a `\\?\` path, which `tsc -p`
+/// does not accept.
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
+        .ancestors()
+        .nth(2)
         .unwrap()
+        .to_path_buf()
 }
 
 fn bun() -> String {
@@ -292,7 +295,10 @@ fn state_survives_edits_and_type_errors_block_the_swap() {
 
     // 5. A type error: rejected, the file is put back, nothing reloads, the state stays.
     let before = live.counter_ts();
-    let bad = before.replace("count: model.count + model.step", "count: `${model.count}`");
+    let bad = before.replace(
+        "count: model.count + model.step",
+        "count: String(model.count)",
+    );
     assert_ne!(bad, before);
     let outcome = live.code.apply("counter.ts", &bad).unwrap();
     let Outcome::Rejected {
