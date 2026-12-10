@@ -80,8 +80,7 @@ impl Live {
             "--split".into(),
             out.to_string_lossy().into_owned(),
         ];
-        // The example's own TypeScript (Bun installs per workspace package).
-        let tsc = repo().join("examples/malleable/node_modules/typescript/bin/tsc");
+        let tsc = typescript_bin(&repo().join("examples/malleable"));
         let check = vec![
             bun(),
             tsc.to_string_lossy().into_owned(),
@@ -162,6 +161,25 @@ impl Live {
     fn counter_ts(&self) -> String {
         std::fs::read_to_string(self.src.join("counter.ts")).unwrap()
     }
+}
+
+/// The example's `tsc`, found as Node resolves `typescript` from `dir` (Bun links it into the
+/// package's `node_modules` or hoists it to the workspace root, depending on its linker), through
+/// the package's `bin` since its `exports` hide `bin/`.
+fn typescript_bin(dir: &Path) -> PathBuf {
+    let package = dir
+        .ancestors()
+        .map(|d| d.join("node_modules/typescript"))
+        .find(|p| p.join("package.json").is_file())
+        .expect("typescript installed (bun install)");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(package.join("package.json")).unwrap())
+            .unwrap();
+    let bin = match &manifest["bin"] {
+        serde_json::Value::String(s) => s.as_str(),
+        bin => bin["tsc"].as_str().expect("typescript's bin.tsc"),
+    };
+    package.join(bin)
 }
 
 impl Drop for Live {

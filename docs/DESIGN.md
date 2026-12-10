@@ -1580,6 +1580,23 @@ editable.
 
 ![The editor rejected a type error; the count kept](screenshots/malleable-type-error.png)
 
+**Later pieces and where they plug in.** Out of scope for this first step:
+
+- *Embedded checker (tsrs).* `live_code::Checker` is the seam: one method,
+  `check(root) -> CheckReport { ok, diagnostics, output }`. An in-process checker implements it
+  and is passed with `LiveCode::with_checker`; `apply`, `undo`, the TS API and the editor stay as
+  they are. A long-lived checker (tsrs or tsgo's LSP) would also make checks incremental.
+- *Capability sandbox for agent-written code.* Code reaches the host only through
+  `HostFunctions`, which the runner assembles before the script starts (`Runner::options`). A
+  sandboxed unit would run with a smaller set: a second `HostFunctions` without `LiveCode`, files
+  or sockets, chosen per unit. `LiveCode::apply` is also where a policy check on the source would
+  go, next to the type check, before anything is written to the running app.
+- *Slots and mods.* A slot is a named place in the view that a mod fills. In effect-rune terms a
+  mod is a unit (its own component, persisted under its own `LiveStore` key) and a slot is a
+  view function that renders whichever units are registered for its name. `LiveCode`'s file list
+  would grow to the mods' directories, and a mod's broken schema falls back on its own key
+  without touching the rest of the app.
+
 ### 0.3.0 (release candidate)
 
 0.3.0 gathers six feature branches; workspace and npm versions are `0.3.0`, protocol **v7**
