@@ -1,5 +1,5 @@
 /**
- * A minimal malleable app (docs/DESIGN.md section 8, "Live state and live code"): the counter on
+ * A minimal malleable app (docs/DESIGN.md section 8, "Malleable apps"): the counter on
  * the left is code you edit in the editor on the right, inside the running app. Apply type-checks
  * the project and reloads it; state comes back through `LiveStore`; a type error blocks the swap.
  */
