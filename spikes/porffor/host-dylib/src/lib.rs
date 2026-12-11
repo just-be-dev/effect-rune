@@ -49,7 +49,9 @@ pub extern "C" fn rune_start(node: i32, n: i32, gap_ms: i32) {
 /// Blocks up to `timeout_ms` (-1: forever) for the next inbox message; writes its JSON into
 /// `buf` and returns its length, 0 on timeout.
 #[unsafe(no_mangle)]
-pub extern "C" fn rune_wait(timeout_ms: f64, buf: *mut u8, cap: i32) -> i32 {
+/// # Safety
+/// `buf` must be valid for `cap` bytes.
+pub unsafe extern "C" fn rune_wait(timeout_ms: f64, buf: *mut u8, cap: i32) -> i32 {
     let inbox = host().inbox.lock().unwrap();
     let msg = if timeout_ms < 0.0 {
         inbox.recv().ok()
@@ -69,7 +71,9 @@ pub extern "C" fn rune_wait(timeout_ms: f64, buf: *mut u8, cap: i32) -> i32 {
 
 /// A commit from the adapter, as JSON (would be decoded into `effect_rune::Commit`).
 #[unsafe(no_mangle)]
-pub extern "C" fn rune_commit(json: *const c_char) {
+/// # Safety
+/// `json` must be a NUL-terminated string.
+pub unsafe extern "C" fn rune_commit(json: *const c_char) {
     let s = unsafe { CStr::from_ptr(json) }.to_bytes();
     host()
         .commits
