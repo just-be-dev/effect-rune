@@ -135,7 +135,11 @@ pub struct EffectView<S> {
     lens: fn(&mut S) -> &mut EffectView<S>,
     /// The read-only lens `virtualList` builds its rows through (`with_reader`).
     reader: Option<fn(&S) -> &EffectView<S>>,
-    theme: fn(bool) -> Kit,
+    /// The kit for an appearance (`true` when the window is dark).
+    theme: Rc<dyn Fn(bool) -> Kit>,
+    /// Bumped by [`set_theme`](Self::set_theme): part of every node's memo version, so a new
+    /// theme rebuilds nodes that did not change.
+    theme_rev: u64,
     surface: u32,
     /// Shown under an unknown registration's name in its error card.
     unknown_hint: Option<&'static str>,
@@ -173,7 +177,8 @@ impl<S: 'static> EffectView<S> {
             registry: Rc::new(registry),
             lens,
             reader: None,
-            theme: Kit::neutral,
+            theme: Rc::new(Kit::neutral),
+            theme_rev: 0,
             surface: 0,
             unknown_hint: None,
             status: Status::Waiting,
@@ -199,9 +204,16 @@ impl<S: 'static> EffectView<S> {
     }
 
     /// Themes controls and colour tokens with `theme(dark)` instead of `Kit::neutral`.
-    pub fn with_theme(mut self, theme: fn(bool) -> Kit) -> Self {
-        self.theme = theme;
+    pub fn with_theme(mut self, theme: impl Fn(bool) -> Kit + 'static) -> Self {
+        self.set_theme(theme);
         self
+    }
+
+    /// Replaces the theme while the view runs, e.g. one the person picked or one loaded from
+    /// data. The next build restyles every node, memoized ones included.
+    pub fn set_theme(&mut self, theme: impl Fn(bool) -> Kit + 'static) {
+        self.theme = Rc::new(theme);
+        self.theme_rev += 1;
     }
 
     /// Names this surface in element keys (`fx{surface}:{id}`), for an app with several.
@@ -841,7 +853,7 @@ impl<S: 'static> EffectView<S> {
             return self.build_node(n, b);
         }
         let edits = b.edits.get(&id).copied().unwrap_or(0);
-        let version = (n.version, self.events.is_some(), edits);
+        let version = (n.version, self.events.is_some(), edits, self.theme_rev);
         // The memo id is the subtree root's Rune key; memos nest, so ids are scoped by parent.
         memo(n.key.to_string(), version, || self.build_node(n, b))
     }

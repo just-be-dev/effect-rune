@@ -399,3 +399,53 @@ fn wrap_decodes_as_flag_or_mode() {
     assert_eq!(s.wrap, Some(Wrap::Flag(true)));
     assert!(serde_json::from_value::<Style>(json!({ "wrap": "sideways" })).is_err());
 }
+
+/// A col filled with the `accent` token, under the root.
+fn accent_tree() -> Commit {
+    let accent = Style {
+        fill: Some(serde_json::from_value(json!("accent")).unwrap()),
+        ..Style::default()
+    };
+    let col = NodeRecord {
+        key: Some("swatch".into()),
+        style: accent,
+        ..rec(1, Kind::Col, vec![2])
+    };
+    commit(
+        1,
+        vec![rec(ROOT, Kind::Root, vec![1]), col, text(2, "hi")],
+        vec![],
+    )
+}
+
+fn swatch(rt: &Runtime<State>) -> rune::Color {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("swatch"))
+        .expect("swatch")
+        .fill
+}
+
+#[test]
+fn set_theme_restyles_nodes_that_did_not_change() {
+    let (mut rt, _) = runtime();
+    apply(&mut rt, accent_tree());
+    let before = swatch(&rt);
+    let red = rune::color::hex("#e53935").unwrap();
+    rt.update(move |s, _| {
+        s.fx.set_theme(move |dark| {
+            let mut kit = rune_kit::Kit::neutral(dark);
+            kit.c.bg_accent = red;
+            kit
+        })
+    });
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
+    let after = swatch(&rt);
+    assert!(before.b > before.r, "neutral's accent is blue: {before:?}");
+    assert!(
+        after.r > 0.5 && after.r > after.b * 4.0,
+        "the accent fill follows the new theme: {after:?}"
+    );
+}
