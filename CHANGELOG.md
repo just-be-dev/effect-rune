@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`EffectView::set_theme`**: replaces the theme while the view runs, and the next build
+  restyles every node, memoized ones included (the theme is part of each node's memo version).
+  `with_theme` takes any `Fn(bool) -> Kit`, so a theme can be built from data (a closure over a
+  loaded palette) rather than only a `fn`.
+
 ## 0.3.0
 
 Protocol **v7**: the npm package and the Rust crates must both be 0.3.0.
