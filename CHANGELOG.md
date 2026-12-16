@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`RuneAppOptions.layer`**: services for the effect/ui runtime itself (its `Logger` and
+  `Tracer`, `MessageLog`, `Renderer.slowPhases`), which it reads from the context it is mounted
+  in rather than from a component's. With a layer, a root that dies is logged with
+  `Effect.logError` instead of printed with `console.error`.
+
 ## 0.3.0
 
 Protocol **v7**: the npm package and the Rust crates must both be 0.3.0.

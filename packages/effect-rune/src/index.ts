@@ -104,13 +104,15 @@ export const mount = <Props>(
     })
   }).pipe(
     Effect.provideService(Renderer.Renderer, { host: adapter.host }),
-    Effect.provideService(RuneHost, {
-      request: r => adapter.request(r),
-      setLive: native.setLive,
-      call: native.call,
-      stream: native.stream
-    })
+    Effect.provideService(RuneHost, runeHost(adapter, native))
   )
+
+const runeHost = (adapter: Adapter, native: NativeHost): RuneHost["Service"] => ({
+  request: r => adapter.request(r),
+  setLive: native.setLive,
+  call: native.call,
+  stream: native.stream
+})
 
 /** What the native runtime offers besides commits: `Live` values, host calls and streams. */
 export interface NativeHost {
@@ -175,6 +177,14 @@ export interface RuneAppOptions {
    * or children changed is not swapped: the runner restarts the script instead.
    */
   readonly hot?: boolean | undefined
+  /**
+   * Services for the effect/ui runtime itself, which reads them from the context it is mounted in
+   * rather than from any component's: the `Logger` and `Tracer` its own failures and spans go to,
+   * `MessageLog`, `Renderer.slowPhases`, `Clock`. Built once for the app's lifetime and closed with
+   * it; it may use host functions through `RuneHost`. With a layer, a root that dies is logged
+   * with `Effect.logError` in it instead of printed with `console.error`.
+   */
+  readonly layer?: Layer.Layer<never, never, RuneHost> | undefined
 }
 
 declare global {
@@ -211,7 +221,7 @@ export const RuneApp = {
       props,
       bridge,
       native,
-      { hot: options.hot ?? bridge.hot?.enabled === true }
+      { hot: options.hot ?? bridge.hot?.enabled === true, layer: options.layer }
     )
   },
 
@@ -228,9 +238,20 @@ export const RuneApp = {
       onStrayEvent: e => console.debug(`effect-rune: dropped '${e.name}' for node ${e.node}`),
       hot: options.hot
     })
-    const fiber = Effect.runFork(Effect.scoped(Effect.andThen(mount(adapter, root, props, native), Effect.never)))
+    const app = Effect.andThen(mount(adapter, root, props, native), Effect.never)
+    const layer = options.layer
+    const fiber = Effect.runFork(
+      Effect.scoped(
+        layer === undefined
+          ? app
+          : app.pipe(
+            Effect.tapCause(cause => Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logError(cause)),
+            Effect.provide(layer.pipe(Layer.provide(Layer.succeed(RuneHost, runeHost(adapter, native)))))
+          )
+      )
+    )
     fiber.addObserver(exit => {
-      if (exit._tag === "Failure" && !Cause.hasInterruptsOnly(exit.cause)) {
+      if (layer === undefined && exit._tag === "Failure" && !Cause.hasInterruptsOnly(exit.cause)) {
         console.error(Cause.pretty(exit.cause))
       }
     })
